@@ -227,22 +227,24 @@ class DocumentCorrectionCases:
         self.assertEqual(status['report']['status'], 'AMENDING')
         self.assertEqual(self.row(did)['status'], 'WAITING_DRIVER_RECONFIRM')
         for ext in ('xlsx', 'pdf'):
-            self.assertEqual(download(ext).status_code, 409)
+            self.assertEqual(download(ext).status_code, 200)
             self.assertEqual(download(ext, official=False).status_code, 200)
 
         proposal = self.driver_proposal(did)
         self.assertEqual(proposal['document'], 3)
         self.ok(self.confirm(did, proposal['id']))
         self.assertEqual(self.row(did)['document_final'], 3)
-        self.assertEqual(download('xlsx').status_code, 409)
+        self.assertEqual(download('xlsx').status_code, 200)
+        self.assertIn('尚未完成總館簽核', load_workbook(io.BytesIO(download('xlsx').content)).active['A1'].value)
         final_payload = {'signature': signature(10), 'review_revision': status['review_revision'], 'service_date': day}
         self.assertEqual(self.post('/api/secretary/final-sign', final_payload, 'SECRETARY').status_code, 409)
         revision = next(r['review_revision'] for r in status['routes'] if r['id']==route)
         self.ok(self.post(f'/api/routes/{route}/secretary-sign',
                           {'signature': signature(9), 'review_revision': revision}, 'SECRETARY'))
-        self.assertEqual(download('pdf').status_code, 409)
+        self.assertEqual(download('pdf').status_code, 200)
         self.ok(self.post('/api/secretary/final-sign', final_payload, 'SECRETARY'))
         official_count(3)
+        self.assertNotIn('尚未完成總館簽核', load_workbook(io.BytesIO(download('xlsx').content)).active['A1'].value)
 
         detail = self.ok(self.client.get(detail_url, headers=self.auth('SECRETARIAT')))
         self.assertEqual(detail['delivery']['report_status'], 'LOCKED')
