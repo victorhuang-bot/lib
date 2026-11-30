@@ -3057,7 +3057,7 @@ def xlsx_bytes(rows,title):
 
 def official_xlsx(payload,d):
     wb=Workbook(); ws=wb.active; ws.title='今日路線總表'
-    ws.append([f'{d} 圖書物流配送暨電子簽收日報']); ws.append(['路線','司機','分館','公文－總館送出','公文－分館送出','圖書－倉庫送出','圖書－分館送出','簽收人','簽收時間','備註'])
+    ws.append([f'{d} 圖書物流配送暨電子簽收日報'+('（尚未完成總館簽核）' if (payload['report'] or {}).get('status')!='LOCKED' else '')]); ws.append(['路線','司機','分館','公文－總館送出','公文－分館送出','圖書－倉庫送出','圖書－分館送出','簽收人','簽收時間','備註'])
     row=3
     for r in payload['routes']:
         for x in r['stops']:
@@ -3110,7 +3110,7 @@ def pdf_bytes(rows,title):
 
 def official_pdf(payload,d):
     bio=io.BytesIO(); zh=register_pdf_zh_font(); cv=canvas.Canvas(bio,pagesize=(842,595))
-    cv.setFont(zh,16); cv.drawString(30,565,f'{d} 圖書物流配送暨電子簽收日報'); y=538
+    cv.setFont(zh,16); cv.drawString(30,565,f'{d} 圖書物流配送暨電子簽收日報'+('（尚未完成總館簽核）' if (payload['report'] or {}).get('status')!='LOCKED' else '')); y=538
     for r in payload['routes']:
         if y<110: cv.showPage(); y=565
         cv.setFont(zh,12); cv.drawString(30,y,f"{r['code']}線｜司機 {r['driver_name'] or '—'}"); y-=18; cv.setFont(zh,8)
@@ -3144,7 +3144,6 @@ def download_daily_report(req, service_date, official, file_format):
         if official:
             # Capture the lock status and quantities together with respect to amendments.
             lock_schedule_writes(c)
-            assert_official_locked(c,day)
             payload=official_daily_payload(c,day)
         else:
             rows=report_rows(c,day,day)

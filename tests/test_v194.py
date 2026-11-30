@@ -188,6 +188,16 @@ class V194Tests(unittest.TestCase):
         self.assertEqual([c.value for c in sheet[sheet.max_row]],['本月累積',33,44])
         self.assertEqual(self.client.get('/api/reports/monthly-boxes.xlsx?month=2025-99',headers=self.admin).status_code,400)
 
+    def test_unsigned_official_download(self):
+        self.report_fixture()
+        url='/api/reports/daily.xlsx?service_date=2025-02-01&official=true'
+        result=self.client.get(url,headers=self.admin)
+        self.assertEqual(result.status_code,200)
+        self.assertIn('尚未完成總館簽核',load_workbook(io.BytesIO(result.content)).active['A1'].value)
+        self.assertEqual(self.client.get(url.replace('.xlsx','.pdf'),headers=self.admin).status_code,200)
+        with self.connection() as c:
+            self.assertIsNone(c.execute("SELECT status FROM daily_reports WHERE service_date='2025-02-01'").fetchone())
+
     def test_pdf_and_frontend_labels(self):
         self.report_fixture()
         with patch.object(main.canvas,'Canvas') as canvas:
