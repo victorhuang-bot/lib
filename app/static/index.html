@@ -774,15 +774,20 @@ function assistPending(x){
   };
   const dt=normalizeReceipt(x.receipt_at);
   document.querySelector('#modalHost').innerHTML=`<div class="modal"><div class="modalbox"><h2>${x.branch_name}｜協助修正</h2>
-  <div class="formgrid"><label>公文－總館送出<input id="apDoc" type="number" min="0" value="${x.document_final??0}"></label><label>公文－分館送出<input id="apDocR" type="number" min="0" value="${x.document_return_final??0}"></label><label>圖書－倉庫送出<input id="apOut" type="number" min="0" value="${x.outbound_final??0}"></label><label>圖書－分館送出<input id="apIn" type="number" min="0" value="${x.inbound_final??0}"></label></div>
+  <div class="formgrid"><label>公文－總館送出<input id="apDoc" type="number" min="0" value="${x.document_final??''}"></label><label>公文－分館送出<input id="apDocR" type="number" min="0" value="${x.document_return_final??''}"></label><label>圖書－倉庫送出<input id="apOut" type="number" min="0" value="${x.outbound_final??''}"></label><label>圖書－分館送出<input id="apIn" type="number" min="0" value="${x.inbound_final??''}"></label></div>
   <label>實際簽收時間<input id="apReceipt" type="datetime-local" step="60" required value="${dt}"></label>
   <div class="muted">可修改日期與時間，精確到分鐘。</div>
   <label>備註<textarea id="apNote">${x.note_final||''}</textarea></label>
-  <div class="toolbar"><button class="btn" onclick="saveAssistPending(${x.id})">儲存協助修正</button><button class="btn alt" onclick="closeModal()">取消</button></div></div></div>`;
+  <div class="toolbar"><button class="btn" onclick="saveAssistPending(${x.id},${x.row_version})">儲存協助修正</button><button class="btn alt" onclick="closeModal()">取消</button></div></div></div>`;
 }
-async function saveAssistPending(id){
+async function saveAssistPending(id,rowVersion){
   try{
-    const body={document:Number(apDoc.value||0),document_return:Number(apDocR.value||0),outbound:Number(apOut.value||0),inbound:Number(apIn.value||0),receipt_at:apReceipt.value||null,note:apNote.value||''};
+    const fields={document:apDoc,document_return:apDocR,outbound:apOut,inbound:apIn};
+    const body={row_version:rowVersion,receipt_at:apReceipt.value||null,note:apNote.value||''};
+    for(const [key,field] of Object.entries(fields)){
+      if(!field.reportValidity())return;
+      if(field.value!=='')body[key]=field.valueAsNumber;
+    }
     await api('/api/deliveries/'+id+'/assist-correct',{method:'PATCH',body:JSON.stringify(body)});
     alert('協助修正已儲存，Audit Log 已留存。');closeModal();await loadAll();
   }catch(e){alert(e.message)}

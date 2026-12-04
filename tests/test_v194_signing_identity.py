@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from PIL import Image,ImageDraw
 import test_v194 as fixture
 from app import main
+from test_branch_document_correction import signature as new_signature
 
 
 def signature(ink=True):
@@ -45,6 +46,11 @@ class SigningIdentityTests(unittest.TestCase):
     def submit(self,person,mode='normal',**changes):
         payload={'signer_id':person['id'],'signer':person['name'],'signature':signature(),
                  'document':11,'document_return':22,'outbound':33,'inbound':44,'reason':'合成更正原因'}
+        if mode=='correct':
+            with self.connection() as c:
+                x=c.execute('SELECT x.id,x.row_version FROM deliveries x JOIN branch_sessions s ON s.delivery_id=x.id WHERE s.token_hash=?',(main.thash('branch-one'),)).fetchone()
+            if x:
+                payload.update(delivery_id=x['id'],row_version=x['row_version'],signature=new_signature(7))
         payload.update(changes)
         return self.client.post('/api/branch-session/'+('correct' if mode=='correct' else 'sign'),headers=self.headers,json=payload)
 
@@ -83,9 +89,13 @@ class SigningIdentityTests(unittest.TestCase):
         self.assertEqual(r.status_code,200,r.text);after=self.row(did)
         for key in ('signer_name','branch_signature','branch_signed_at','receipt_at','document_final','outbound_final'):
             self.assertEqual(after[key],before[key])
-        self.assertEqual(after['correction_signer_name'],person['name'])
-        self.assertEqual(after['correction_signature'],signature());self.assertTrue(after['corrected_at'])
-        self.assertEqual(after['document_return_final'],7);self.assertEqual(after['inbound_final'],44)
+        self.assertIsNone(after['correction_signer_name'])
+        self.assertIsNone(after['correction_signature'])
+        self.assertEqual(after['document_return_final'],22);self.assertEqual(after['inbound_final'],44)
+        with self.connection() as c:
+            proposal=main.pending_document_correction(c,after)
+        self.assertEqual((proposal['signer'],proposal['signature'],proposal['document_return']),
+                         (person['name'],new_signature(7),7))
         self.assertEqual(after['status'],'WAITING_DRIVER_RECONFIRM')
 
     def test_cross_branch_person_rejected_in_all_three_flows(self):
@@ -118,7 +128,7 @@ class SigningIdentityTests(unittest.TestCase):
         self.assertEqual(self.row(did)['signer_name'],'改名後合成人員');self.assertEqual(before,self.row(old))
 
     def test_deactivate_preserves_original_and_corrected_history(self):
-        person=self.person();did=self.task('correct');self.assertEqual(self.submit(person,'correct').status_code,200)
+        person=self.person();did=self.task('correct');self.assertEqual(self.submit(person,'correct',inbound=45).status_code,200)
         before=self.row(did)
         self.client.patch('/api/branch-session/signers/'+str(person['id']),headers=self.headers,json={'active':False})
         self.assertEqual(before,self.row(did))
