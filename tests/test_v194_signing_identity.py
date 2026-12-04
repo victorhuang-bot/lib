@@ -50,7 +50,7 @@ class SigningIdentityTests(unittest.TestCase):
             with self.connection() as c:
                 x=c.execute('SELECT x.id,x.row_version FROM deliveries x JOIN branch_sessions s ON s.delivery_id=x.id WHERE s.token_hash=?',(main.thash('branch-one'),)).fetchone()
             if x:
-                payload.update(delivery_id=x['id'],row_version=x['row_version'],signature=new_signature(7))
+                payload.update(delivery_id=x['id'],row_version=x['row_version'],signature=new_signature(7),inbound=45)
         payload.update(changes)
         return self.client.post('/api/branch-session/'+('correct' if mode=='correct' else 'sign'),headers=self.headers,json=payload)
 
