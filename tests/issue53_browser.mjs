@@ -18,7 +18,7 @@ try {
     });
     const delivery = {
       id: 1, row_version: 2, service_date: '2026-12-01', branch_name: '匿名分館',
-      status: 'LATE_BRANCH_PENDING', document_final: 15, document_return_final: null,
+      status: 'WAITING_DRIVER', document_final: 15, document_return_final: null,
       outbound_final: 33, inbound_final: 44
     };
     const submissions = [];
@@ -68,6 +68,13 @@ try {
     await page.goto('https://fixture.invalid/branch');
     await page.locator('#pin').fill('1234');
     await page.locator('#verify button').click();
+    await page.getByText('已通過分館驗證，等待司機開放本站簽收。').waitFor();
+    assert.equal(await page.locator('#branchSignBtn').count(), 0);
+    assert.equal(await page.getByText('分館簽名已送出').count(), 0);
+    assert.equal(submissions.length, 0);
+    delivery.status = 'LATE_BRANCH_PENDING';
+    delivery.row_version++;
+    await page.getByRole('button', {name:'更新配送狀態'}).click();
     await page.locator('#docReturn').fill('0');
     await page.locator('#inn').fill('');
     await page.locator('#inn').fill('44');

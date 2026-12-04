@@ -55,6 +55,7 @@ jobs:
             if curl --fail --silent --show-error --max-time 10 "$SITE_URL/health" | jq -e '.ok == true' >/dev/null &&
                curl --fail --silent --show-error --max-time 10 "$SITE_URL/" > /tmp/library-home.html &&
                curl --fail --silent --show-error --max-time 10 "$SITE_URL/driver" > /tmp/library-driver.html &&
+               cmp --silent app/static/index.html /tmp/library-home.html &&
                cmp --silent app/static/driver.html /tmp/library-driver.html; then
               echo "Production health, homepage and deployed driver page returned HTTP 200."
               exit 0

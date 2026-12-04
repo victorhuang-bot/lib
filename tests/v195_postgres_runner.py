@@ -29,6 +29,7 @@ os.environ['APP_ENV']='test'
 import test_v195_manual_postponement as cases
 from test_branch_document_correction import DocumentCorrectionCases
 from test_emergency_dispatch import EmergencyDispatchCases
+from test_disabled_receipts import DisabledReceiptCases
 from fastapi.testclient import TestClient
 from app import main
 import psycopg
@@ -110,6 +111,10 @@ class PostgreSQLEmergencyDispatchTests(EmergencyDispatchCases, PostgreSQLDocumen
     pass
 
 
+class PostgreSQLDisabledReceiptTests(DisabledReceiptCases, PostgreSQLEmergencyDispatchTests):
+    pass
+
+
 def run():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--pg-bin',required=True,type=Path)
@@ -124,7 +129,7 @@ def run():
             subprocess.run([str(binary/'pg_ctl'),'-D',str(data),'-l',str(root/'postgres.log'),
                             '-o',f"-h '' -k {sock} -p 55495",'-w','start'],check=True,stdout=subprocess.DEVNULL)
             started=True;PostgreSQLFixture.socket_dir=sock
-            test_classes=(PostgreSQLManualTests, PostgreSQLEmergencyDispatchTests)
+            test_classes=(PostgreSQLManualTests, PostgreSQLDisabledReceiptTests)
             suite=unittest.TestSuite(unittest.defaultTestLoader.loadTestsFromTestCase(cls) for cls in test_classes)
             result=unittest.TextTestRunner(verbosity=2).run(suite)
             report={'engine':'PostgreSQL','version':PostgreSQLManualTests.version,

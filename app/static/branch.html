@@ -136,7 +136,36 @@ async function verifyBranch(){if(!qrMode)return;try{
   work.classList.remove('hidden');
   await load();
 }catch(e){msg.textContent=e.message}}
-async function load(){data=await bapi('/api/branch-session/today');await setupBranchHistory();await renderTaskChooser();await loadBranchSigners();if(data.status==='WAITING_BRANCH'||data.status==='LATE_BRANCH_PENDING')renderSign();else if(data.status==='WAITING_BRANCH_CORRECTION')renderCorrection();else if(data.status==='NO_DELIVERY')work.textContent='目前沒有待簽收配送，仍可管理本站常用簽收人員及查詢歷史。';else work.innerHTML=`<h2>${routeIdentity(data.route_code)} ${branchHistoryEscape(data.branch_name)}</h2><p><b>配送日期：${data.service_date}</b></p><div class="ok"><b>簽收已送出完成</b><br>目前狀態：${statusText(data.status)}</div>${data.document_corrections_pending?`<p>數量更正已送出，待司機確認。</p>`:''}${data.can_correct_document?`<button class="btn alt" onclick="renderDocumentCorrection()">更正配送數量</button>`:''}<p>簽收人：${data.correction_signer_name||data.signer_name||'—'}</p><p>實際簽收時間：${fmtDateTime(data.receipt_at||data.corrected_at||data.branch_signed_at)}</p><p class="muted">系統已保存本次簽名，請勿重複送出。</p>`;restoreBranchDraft()}
+let waitingRefresh;
+async function load(){
+  clearTimeout(waitingRefresh);
+  data=await bapi('/api/branch-session/today');
+  await setupBranchHistory();
+  await renderTaskChooser();
+  await loadBranchSigners();
+  if(data.status==='WAITING_BRANCH'||data.status==='LATE_BRANCH_PENDING'){
+    renderSign();
+  }else if(data.can_correct_document&&(data.status==='WAITING_BRANCH_CORRECTION'||data.office_quantity_draft)){
+    renderDocumentCorrection();
+  }else if(['NO_DELIVERY','WAITING_SECRETARY','WAITING_DRIVER'].includes(data.status)){
+    work.innerHTML=`<h2>${routeIdentity(data.route_code)} ${branchHistoryEscape(data.branch_name)}</h2>
+      <p class="notice">${data.status==='NO_DELIVERY'?'目前沒有待簽收配送。':'已通過分館驗證，等待司機開放本站簽收。'}</p>
+      <button class="btn alt" onclick="load()">更新配送狀態</button>`;
+    if(data.status!=='NO_DELIVERY')waitingRefresh=setTimeout(()=>load().catch(error=>{
+      if(!sessionExpired)msg.textContent=error.message;
+    }),8000);
+  }else{
+    const signed=Boolean(data.branch_signed_at||data.branch_signature);
+    work.innerHTML=`<h2>${routeIdentity(data.route_code)} ${branchHistoryEscape(data.branch_name)}</h2>
+      <p><b>配送日期：${data.service_date}</b></p>
+      <div class="${signed?'ok':'notice'}">${signed?'<b>分館簽名已送出</b><br>':''}目前狀態：${statusText(data.status)}</div>
+      ${data.document_corrections_pending?'<p>數量更正已送出，待司機確認。</p>':''}
+      ${data.can_correct_document?'<button class="btn alt" onclick="renderDocumentCorrection()">更正配送數量</button>':''}
+      ${signed?`<p>簽收人：${branchHistoryEscape(data.correction_signer_name||data.signer_name||'—')}</p>
+        <p>實際簽收時間：${fmtDateTime(data.receipt_at||data.branch_signed_at)}</p>`:''}`;
+  }
+  restoreBranchDraft();
+}
 function branchHistoryEscape(v){return String(v??'').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]))}
 function branchHistoryStatus(x){
   if(x.late_pending)return '待分館補簽';
@@ -216,14 +245,18 @@ function readBranchQuantities(fields){
   return quantities;
 }
 function renderDocumentCorrection(){
+  const draft=data.office_quantity_draft;
+  const driverNote=data.correction?.status==='PENDING'?data.correction.driver_note:'';
   work.innerHTML=`<h2>${routeIdentity(data.route_code)} 更正配送數量</h2><p>配送日期：${data.service_date}｜留白沿用目前數量。</p>
+    ${draft?'<p class="notice">總館已提供建議更正數量，請先核對實際收送，再重新簽名。</p>':''}
+    ${driverNote?`<p class="notice">司機更正要求：${branchHistoryEscape(driverNote)}</p>`:''}
     <div class="qty-grid">${branchQuantityFields.map(([key,,label])=>
-      `<label>${label}（目前：${data[key+'_final']??'尚未填寫'}）<input id="corrected-${key}" type="number" inputmode="numeric" min="0" max="2147483647" step="1"></label>`
+      `<label>${label}（目前：${data[key+'_final']??'尚未填寫'}）<input id="corrected-${key}" type="number" inputmode="numeric" min="0" max="2147483647" step="1" value="${draft?.quantities[key]??''}"></label>`
     ).join('')}</div>
-    <label>更正原因<textarea id="reason"></textarea></label>
+    <label>更正原因<textarea id="reason">${branchHistoryEscape(draft?.reason||'')}</textarea></label>
     <p>請重新簽名，送出後由司機確認。</p>${branchSigningIdentityMarkup()}${canvasBlock()}
     <button id="branchCorrectBtn" disabled class="btn big" onclick="submitDocumentCorrection()">重新簽名並送出更正</button>
-    <button class="btn alt" onclick="load()">取消</button>`;
+    ${draft||driverNote?'':'<button class="btn alt" onclick="load()">取消</button>'}`;
   initBranchSigningIdentity();
 }
 async function submitDocumentCorrection(){
@@ -232,6 +265,10 @@ async function submitDocumentCorrection(){
   if(button.disabled||!person||!signature)return;
   const quantities=readBranchQuantities(branchQuantityFields.map(([key])=>[key,'corrected-'+key]));
   if(!quantities)return;
+  const changes=branchQuantityFields.filter(([key])=>Object.hasOwn(quantities,key))
+    .map(([key,,label])=>label+'：'+(data[key+'_final']??'未填寫')+' → '+quantities[key]);
+  if(!changes.length){alert('請至少填寫一項更正數量');return}
+  if(!confirm(['配送日期：'+data.service_date,...changes,'確認以上更正並送出新簽名？'].join('\n')))return;
   button.disabled=true;
   try{
     await bapi('/api/branch-session/correct-document',{method:'POST',body:JSON.stringify({
@@ -244,7 +281,7 @@ async function submitDocumentCorrection(){
 function canvasBlock(){return `<canvas id="sig" class="sig" width="600" height="220"></canvas><button class="btn alt" onclick="clearSig()">清除簽名</button>`}
 function carriedItemsText(){const names={DOCUMENT_BAG:'公文袋',ATTACHMENT_BAG:'附件袋',PRIZE:'獎品',CONSUMABLE:'耗材',POSTER:'海報',NEWBORN_GIFT:'新生兒閱讀好禮',BOOKCLUB_RESOURCE:'讀書會資源庫用書',PROMOTION:'文宣',STATIONERY:'文具'};const a=data.items||[];return a.length?a.map(x=>`${x.item_type==='OTHER'?(x.item_name||'其他'):(names[x.item_type]||x.item_type)} ${x.quantity}`).join('、'):'無'}
 function receiptInputValue(v){if(v){return String(v).replace(' ','T').slice(0,16)}const d=new Date(),p=n=>String(n).padStart(2,'0');return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`}
-function renderSign(){const late=data.status==='LATE_BRANCH_PENDING';work.innerHTML=`<h2>${routeIdentity(data.route_code)} ${branchHistoryEscape(data.branch_name)}</h2><div class="${late?'notice':'muted'}">配送日期：<b>${data.service_date}</b>${late?'<br>此筆為未完成簽名的補填資料。請核對四項數量。修改已填數量時，請填寫原因並由司機再次確認。':''}</div><div class="ok"><b>公文－總館送出：</b>${data.document_final??'尚未填寫'}<br><b>圖書－倉庫送出：</b>${data.outbound_final??0}<br><b>總館其他隨車物品：</b>${carriedItemsText()}</div><div class="qty-grid" aria-label="分館四項簽收數量">
+function renderSign(){const late=data.status==='LATE_BRANCH_PENDING';work.innerHTML=`<h2>${routeIdentity(data.route_code)} ${branchHistoryEscape(data.branch_name)}</h2><div class="${late?'notice':'muted'}">配送日期：<b>${data.service_date}</b>${late?'<br>此筆為未完成簽名的補填資料。請核對四項數量。修改已填數量時，請填寫原因並由司機再次確認。':''}</div><div class="ok"><b>公文－總館送出：</b>${data.document_final??'尚未填寫'}<br><b>圖書－倉庫送出：</b>${data.outbound_final??'尚未填寫'}<br><b>總館其他隨車物品：</b>${carriedItemsText()}</div><div class="qty-grid" aria-label="分館四項簽收數量">
         <label>公文－總館送出<input id="doc" type="number" min="0" step="1" value="${data.document_final??''}"></label>
         <label>公文－分館送出<input id="docReturn" type="number" min="0" value="${data.document_return_final??''}"></label>
         <label>圖書－倉庫送出<input id="out" type="number" min="0" ${late?'':'readonly aria-readonly="true"'} value="${data.outbound_final??''}"></label>
@@ -259,7 +296,6 @@ function renderSign(){const late=data.status==='LATE_BRANCH_PENDING';work.innerH
     });
   }
 }
-function renderCorrection(){let c=data.correction;work.innerHTML=`<h2>${routeIdentity(data.route_code)} ${branchHistoryEscape(data.branch_name)}</h2><p><b>配送日期：${data.service_date}</b></p><div class="notice"><b>司機要求更正</b><br>${c?.driver_note||'請重新確認數量；只需填寫需要修改的欄位'}</div><div class="ok" style="margin-top:10px">數量欄位為選填。留白代表沿用目前數量，不會被改成 0。</div><div class="ok"><b>公文－總館送出：</b>${data.document_final??'尚未填寫'}<br><b>圖書－倉庫送出：</b>${data.outbound_final??0}<br><b>總館其他隨車物品：</b>${carriedItemsText()}</div><p>公文－分館送出（目前：${data.document_return_final??0}）</p><input id="document_return" type="number" min="0" placeholder="若不修改請留白" style="width:100%"><p>圖書－分館送出（目前：${data.inbound_final??0}）</p><input id="inbound" type="number" min="0" placeholder="若不修改請留白" style="width:100%"><p>更正原因＊</p><textarea id="reason" style="width:100%"></textarea>${branchSigningIdentityMarkup()}<p>請重新簽名</p>${canvasBlock()}<button id="branchCorrectBtn" disabled class="btn big" style="margin-top:12px" onclick="correct()">送出更正並重新簽名</button>`;initBranchSigningIdentity()}
 function clearSig(){let c=document.querySelector('#sig');c.getContext('2d').clearRect(0,0,c.width,c.height);updateBranchSigningReady()}
 async function sign(){
   const quantities=readBranchQuantities(branchQuantityFields);
@@ -302,19 +338,5 @@ async function sign(){
     alert(e.message);
     if(btn){updateBranchSigningReady();btn.textContent=data.status==='LATE_BRANCH_PENDING'?'確認補填並完成簽名':'確認簽收'}
   }
-}
-async function correct(){
-  const button=document.getElementById('branchCorrectBtn');
-  if(button.disabled)return;
-  const person=selectedBranchSigningPerson(), signature=getSig();
-  if(!person || !signature){alert('請選擇簽收人員並完成手寫簽名');return}
-  if(!reason.value.trim()){alert('請填寫更正原因');return}
-  if(!confirm('配送日期：'+data.service_date+'\n請核對數量、人員及新簽名。確定送出更正？'))return;
-  button.disabled=true;
-  try{
-    const val=id=>{const v=document.getElementById(id).value.trim();return v===''?null:Number(v)};
-    await bapi('/api/branch-session/correct',{method:'POST',body:JSON.stringify({document_return:val('document_return'),inbound:val('inbound'),reason:reason.value,...person,signature})});
-    await load();
-  }catch(e){alert(e.message);updateBranchSigningReady()}
 }
 </script></body></html>
