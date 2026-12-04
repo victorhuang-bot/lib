@@ -225,15 +225,21 @@ async function saveLateInbound(id){try{const el=document.querySelector('#i'+id);
 const escapeText=v=>String(v??'').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
 function review(d){
   const proposal=d.document_correction;
-  if(proposal)return `<hr>${driverCountRows(d)}
-    <div class="notice"><b>公文－總館送出更正待確認</b><br>配送日期：${escapeText(d.service_date)}｜
-    ${d.document_final??'未填寫'} → ${proposal.document} 件<br>更正人：${escapeText(proposal.signer)}<br>原因：${escapeText(proposal.reason)}</div>
-    <button class="btn big" onclick="confirmStop(${d.id},${proposal.id})">確認更正・完成本站</button>`;
+  if(proposal){
+    const fields=[['document','公文－總館送出'],['document_return','公文－分館送出'],
+      ['outbound','圖書－倉庫送出（箱）'],['inbound','圖書－分館送出（箱）']];
+    const changes=fields.filter(([key])=>Object.hasOwn(proposal,key)).map(([key,label])=>
+      driverCountLine(label,(d[key+'_final']??'未填寫')+' → '+proposal[key])).join('');
+    return `<hr>${driverCountRows(d)}
+      <div class="notice"><b>數量更正待確認</b><br>配送日期：${escapeText(d.service_date)}
+      ${changes}更正人：${escapeText(proposal.signer)}<br>原因：${escapeText(proposal.reason)}</div>
+      <button class="btn big" onclick="confirmStop(${d.id},${proposal.id})">確認更正・完成本站</button>`;
+  }
   return `<hr>${driverCountRows(d)}<span hidden data-inbound="${d.id}" data-value="${d.inbound_final??''}"></span><p>備註：${escapeText(d.note_final||'無')}</p><p>簽收人：${d.correction_signer_name||d.signer_name}</p>${d.correction_reason?`<div class="notice">最近更正原因：${d.correction_reason}</div>`:''}<button class="btn big" onclick="confirmStop(${d.id})">確認無誤・完成本站</button><button class="btn warn big" style="margin-top:8px" onclick="corr(${d.id})">資料有誤・請分館更正</button>`}
 async function setOut(id){try{let el=document.querySelector('#o'+id);if(el.value==='')throw new Error('請輸入送出數量');await dapi('/api/driver/deliveries/'+id+'/outbound',{method:'PATCH',body:JSON.stringify({qty:+el.value})});load()}catch(e){alert(e.message)}}
 async function confirmStop(id,proposalId){try{await dapi('/api/driver/deliveries/'+id+'/confirm',{method:'POST',...(proposalId?{body:JSON.stringify({document_correction_id:proposalId})}:{})});load()}catch(e){alert(e.message)}}
 async function corr(id){let current=document.querySelector('[data-inbound="'+id+'"]')?.dataset.value||'';let note=prompt('請輸入需要分館重新確認的原因（目前圖書－分館送出：'+(current||'—')+'）','請重新確認圖書－分館送出數量');if(note===null)return;try{await dapi('/api/driver/deliveries/'+id+'/request-correction',{method:'POST',body:JSON.stringify({note})});load()}catch(e){alert(e.message)}}
-async function deferBranchSign(id){if(!confirm('確認本站今日運送已完成，分館改為之後補填數量與簽名？\n司機完成路線簽名後，不需要再回來確認此站。'))return;try{await dapi('/api/driver/deliveries/'+id+'/defer-branch-sign',{method:'POST'});await load()}catch(e){alert(e.message)}}
+async function deferBranchSign(id){if(!confirm('確認本站今日運送已完成，分館改為之後補填數量與簽名？\n分館修改已填數量時，司機須再次確認。'))return;try{await dapi('/api/driver/deliveries/'+id+'/defer-branch-sign',{method:'POST'});await load()}catch(e){alert(e.message)}}
 
 async function loadRouteSigns(){
   const rs=(todayRoutes||[]).filter(r=>String(r.code)===String(selectedRoute));

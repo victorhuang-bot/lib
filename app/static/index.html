@@ -237,7 +237,7 @@ async function loadMonthlyRouteCumulative(){
     x+=`</tbody><tfoot><tr><th>全路線合計</th><th>${g.document||0}</th><th>${g.document_return||0}</th><th>${g.outbound||0}</th><th>${g.inbound||0}</th></tr></tfoot></table></div>`;
     mobile+=mobileRow('全路線合計',g,'cum-mobile-total')+'</div>';
     x+=mobile;
-    if(r.document_corrections_pending)x+=`<div class="notice">公文更正待確認 ${r.document_corrections_pending} 筆，確認後才納入總計。</div>`;
+    if(r.document_corrections_pending)x+=`<div class="notice">數量更正待確認 ${r.document_corrections_pending} 筆，確認前沿用原數量。</div>`;
     if(r.late_pending){x+=`<div class="notice" style="margin-top:10px">所選月份尚有 ${r.late_pending} 筆待分館補簽；補簽後總計會自動更新。</div>`;}
     box.innerHTML=x;
   }catch(e){
@@ -609,9 +609,9 @@ async function loadSignStatus(){
   const isToday=d===localToday();
   const amending=x.report?.status==='AMENDING';
   routeReportTitle.textContent=`${d} 路線總表 / 三方簽核`;
-  routeReportReadonlyHint.textContent=amending?'公文更正後須重新複核、簽名並鎖定日報。':isToday?'今日資料可依既有流程簽核；查看原始資料仍為唯讀。':'歷史日期：唯讀查詢，不提供直接修改或補簽。';
+  routeReportReadonlyHint.textContent=amending?'數量更正後須重新複核、簽名並鎖定日報。':isToday?'今日資料可依既有流程簽核；查看原始資料仍為唯讀。':'歷史日期：唯讀查詢，不提供直接修改或補簽。';
   routeSignStatus.innerHTML='<table style="min-width:1180px;table-layout:auto"><tr><th>路線</th><th>司機</th><th>運送完成</th><th>分館簽收</th><th>待補</th><th>行政結案</th><th>公文－總館送出</th><th>公文－分館送出</th><th>圖書－倉庫送出</th><th>圖書－分館送出</th><th>司機簽名</th><th>總館簽核</th><th style="min-width:250px">操作</th></tr>'+
-    active.map(r=>`<tr><td>${r.code}線</td><td>${r.driver_name||'—'}</td><td>${r.completed}/${r.total}</td><td>${r.branch_signed||0}/${r.total}</td><td>${r.late_pending||0}</td><td>${r.admin_closed||0}</td><td>${r.document_total||0}${r.document_corrections_pending?'<br>公文更正待確認 '+r.document_corrections_pending+' 筆':''}</td><td>${r.document_return_total||0}</td><td>${r.outbound_total||0}</td><td>${r.inbound_total||0}</td><td>${r.driver_signed_at?`✅ ${fmtDateTime(r.driver_signed_at)}`:'—'}</td><td>${r.secretary_signed_at?`✅ ${fmtDateTime(r.secretary_signed_at)}`:'—'}</td><td style="min-width:250px"><button class="btn alt small" style="width:100%" onclick="viewRouteSummary(${r.id},true)">查看原始分館／簽名</button>${(isToday||r.review_revision)&&!r.document_corrections_pending&&['SECRETARY','SECRETARIAT'].includes(me.role)&&!r.secretary_signed_at?`<button class="btn small" style="width:100%;margin-top:8px" onclick="openOfficeRouteSign(${r.id})">${r.driver_signed_at?'總館路線簽核':'查看簽核條件'}</button>`:''} </td></tr>`).join('')+'</table>';
+    active.map(r=>`<tr><td>${r.code}線</td><td>${r.driver_name||'—'}</td><td>${r.completed}/${r.total}</td><td>${r.branch_signed||0}/${r.total}</td><td>${r.late_pending||0}</td><td>${r.admin_closed||0}</td><td>${r.document_total||0}${r.document_corrections_pending?'<br>數量更正待確認 '+r.document_corrections_pending+' 筆':''}</td><td>${r.document_return_total||0}</td><td>${r.outbound_total||0}</td><td>${r.inbound_total||0}</td><td>${r.driver_signed_at?`✅ ${fmtDateTime(r.driver_signed_at)}`:'—'}</td><td>${r.secretary_signed_at?`✅ ${fmtDateTime(r.secretary_signed_at)}`:'—'}</td><td style="min-width:250px"><button class="btn alt small" style="width:100%" onclick="viewRouteSummary(${r.id},true)">查看原始分館／簽名</button>${(isToday||r.review_revision)&&!r.document_corrections_pending&&['SECRETARY','SECRETARIAT'].includes(me.role)&&!r.secretary_signed_at?`<button class="btn small" style="width:100%;margin-top:8px" onclick="openOfficeRouteSign(${r.id})">${r.driver_signed_at?'總館路線簽核':'查看簽核條件'}</button>`:''} </td></tr>`).join('')+'</table>';
   const unsigned=active.filter(r=>!r.secretary_signed_at);
   const awaitingDriver=unsigned.filter(r=>!r.driver_signed_at);
   const ready=unsigned.filter(r=>r.driver_signed_at);
