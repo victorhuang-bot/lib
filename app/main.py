@@ -817,8 +817,8 @@ def branch_expected_on(c,b,service_date):
 
 # A disabled branch may still have real receipts or in-progress work. Keep
 # those rows eligible for reconciliation and historical reporting.
-INACTIVE_UNSTARTED_SQL = """x.status IN ('WAITING_SECRETARY','WAITING_DRIVER','WAITING_BRANCH')
-    AND x.outbound_original IS NULL AND x.outbound_final IS NULL
+INACTIVE_UNSTARTED_SQL = """(x.status IN ('WAITING_SECRETARY','WAITING_DRIVER') OR
+        (x.status='WAITING_BRANCH' AND x.outbound_original IS NULL AND x.outbound_final IS NULL))
     AND x.branch_signature IS NULL AND x.branch_signed_at IS NULL
     AND x.receipt_at IS NULL AND x.driver_confirmed_at IS NULL
     AND x.correction_signature IS NULL
@@ -1004,7 +1004,7 @@ def dashboard_monthly_route_cumulative(req:Request, month:str=''):
                       COALESCE(SUM(x.document_final),0) document_qty,
                       SUM(CASE WHEN {PENDING_DOCUMENT_SQL} THEN 1 ELSE 0 END) document_corrections_pending,
                       COALESCE(SUM(COALESCE(x.document_return_final,0)),0) document_return_qty,
-                      COALESCE(SUM(COALESCE(x.outbound_final,x.outbound_original,0)),0) outbound_qty,
+                      COALESCE(SUM(x.outbound_final),0) outbound_qty,
                       COALESCE(SUM(COALESCE(x.inbound_final,0)),0) inbound_qty
                FROM daily_routes dr
                JOIN deliveries x ON x.daily_route_id=dr.id
@@ -1748,7 +1748,7 @@ async def assist_correct_delivery(did:int, req:Request):
     p=await req.json()
     c=db()
     lock_schedule_writes(c)
-    x=c.execute('SELECT * FROM deliveries WHERE id=?',(did,)).fetchone()
+    x=c.execute(f'SELECT * FROM deliveries x WHERE id=? AND {OPERATING_DELIVERY_SQL}',(did,)).fetchone()
     if not x:
         c.close(); raise HTTPException(404,'找不到配送資料')
     if x['status'] not in ('WAITING_BRANCH','LATE_BRANCH_PENDING') or x['branch_signed_at'] or x['branch_signature']:
@@ -2504,7 +2504,7 @@ async def set_doc(did:int,req:Request):
     try: qty=int(p.get('qty'))
     except: raise HTTPException(400,'公文數量必須是整數')
     if qty < 0: raise HTTPException(400,'公文數量不可小於 0')
-    c=db(); lock_schedule_writes(c); x=c.execute('SELECT * FROM deliveries WHERE id=?',(did,)).fetchone()
+    c=db(); lock_schedule_writes(c); x=c.execute(f'SELECT * FROM deliveries x WHERE id=? AND {OPERATING_DELIVERY_SQL}',(did,)).fetchone()
     if not x: c.close(); raise HTTPException(404,'找不到配送資料')
     if x['status']=='VOID': c.close(); raise HTTPException(409,'已取消的配送不可修改')
     if is_report_locked(c,x['service_date']):
@@ -2531,7 +2531,7 @@ async def zero_all(req:Request, service_date:str|None=None):
     if is_report_locked(c,d): c.close(); raise HTTPException(409,f'{d} 日報已鎖定')
     cur=c.execute(f"""UPDATE deliveries AS x SET document_original=COALESCE(document_original,0),document_final=0,
                     status=CASE WHEN status='WAITING_SECRETARY' THEN 'WAITING_DRIVER' ELSE status END,row_version=row_version+1
-                    WHERE service_date=? AND status<>'VOID' AND branch_signed_at IS NULL AND branch_signature IS NULL
+                    WHERE service_date=? AND status<>'VOID' AND {OPERATING_DELIVERY_SQL} AND branch_signed_at IS NULL AND branch_signature IS NULL
                     AND daily_route_id IN (SELECT id FROM daily_routes WHERE service_date=? AND secretary_signature IS NULL)""",(d,d))
     changed=cur.rowcount
     audit(c,'USER',u['id'],u['role'],'ZERO_ALL_DOCUMENTS','DAY',d,after={'changed':changed,'service_date':d})
@@ -2555,7 +2555,7 @@ async def batch_documents(req:Request):
         try: did=int(item.get('id')); qty=int(item.get('qty'))
         except: c.close(); raise HTTPException(400,'公文數量格式錯誤')
         if qty<0: c.close(); raise HTTPException(400,'公文數量需為0以上整數')
-        x=c.execute('SELECT * FROM deliveries WHERE id=? AND service_date=?',(did,d)).fetchone()
+        x=c.execute(f'SELECT * FROM deliveries x WHERE id=? AND service_date=? AND {OPERATING_DELIVERY_SQL}',(did,d)).fetchone()
         if not x: c.close(); raise HTTPException(404,f'找不到 {d} 配送資料')
         if x['status']=='VOID': c.close(); raise HTTPException(409,'已取消的配送不可修改')
         dr=c.execute('SELECT secretary_signature FROM daily_routes WHERE id=?',(x['daily_route_id'],)).fetchone()
