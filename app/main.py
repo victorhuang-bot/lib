@@ -2878,7 +2878,11 @@ async def update_driver(req:Request,did:int):
 async def delete_driver(req:Request,did:int):
     u=require_user(req,['ADMIN']); c=db(); d=c.execute('SELECT * FROM drivers WHERE id=?',(did,)).fetchone()
     if not d: c.close(); raise HTTPException(404,'找不到司機')
-    used=c.execute('SELECT 1 FROM daily_routes WHERE driver_id=? LIMIT 1',(did,)).fetchone()
+    used=c.execute('''SELECT 1 FROM daily_routes WHERE driver_id=?
+        UNION ALL SELECT 1 FROM route_handoffs WHERE from_driver_id=? OR to_driver_id=?
+        UNION ALL SELECT 1 FROM delivery_driver_assignments WHERE driver_id=?
+        UNION ALL SELECT 1 FROM route_segment_signatures WHERE driver_id=? LIMIT 1''',
+        (did,did,did,did,did)).fetchone()
     devices=c.execute('SELECT 1 FROM driver_devices WHERE driver_id=? LIMIT 1',(did,)).fetchone()
     if used or devices: c.close(); raise HTTPException(409,'此司機已有配送或裝置歷史，為保留紀錄不可永久刪除；請改用「停用」')
     c.execute('DELETE FROM drivers WHERE id=?',(did,)); audit(c,'USER',u['id'],u['role'],'DELETE_DRIVER','DRIVER',did,after={'name':d['name']}); c.commit(); c.close(); return {'ok':True}
