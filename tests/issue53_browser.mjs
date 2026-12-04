@@ -22,12 +22,29 @@ try {
       outbound_final: 33, inbound_final: 44
     };
     const submissions = [];
+    const driverConfirmations = [];
+    await page.addInitScript(() => sessionStorage.setItem('driver_session_token', 'fixture'));
+    const driverStop = {...delivery, route_code: '1', status: 'WAITING_DRIVER_RECONFIRM',
+      document_return_final: 0, document_correction: {id: 41, reason: '匿名盤點更正', signer: '測試簽收人',
+        document: 16, document_return: 1, outbound: 34, inbound: 45}};
     const prefix = '/api/branch-session/';
     await page.route('**/*', async route => {
       const path = new URL(route.request().url()).pathname;
       if (path === '/branch') {
         return route.fulfill({contentType: 'text/html',
           body: source('branch.html').replace('data-branch-token="__BRANCH_TOKEN__"', 'data-branch-token="fixture"')});
+      }
+      if (path === '/driver') {
+        return route.fulfill({contentType: 'text/html', body: source('driver.html')});
+      }
+      if (path.startsWith('/api/driver/')) {
+        const endpoint = path.slice('/api/driver/'.length);
+        if (endpoint === 'deliveries/1/confirm') {
+          driverConfirmations.push(route.request().postDataJSON());
+          return route.fulfill({json: {ok: true}});
+        }
+        const rows = endpoint === 'today' && !driverConfirmations.length ? [driverStop] : [];
+        return route.fulfill({json: endpoint === 'tomorrow-prefill' ? {service_date: '2026-12-05', rows} : rows});
       }
       if (path.startsWith('/static/') && /\.(css|js)$/.test(path)) {
         return route.fulfill({path: new URL(path.slice(8), assets).pathname});
@@ -85,6 +102,15 @@ try {
       assert.equal(submissions[1][key], value + 1);
     }
     assert.match(submissions[1].signature, /^data:image\/png;base64,/);
+    await page.goto('https://fixture.invalid/driver');
+    const confirmCorrection = page.getByRole('button', {name: '確認更正・完成本站'});
+    await confirmCorrection.waitFor();
+    for (const [before, after] of [[15, 16], [0, 1], [33, 34], [44, 45]]) {
+      await page.getByText(before + ' → ' + after, {exact: true}).waitFor();
+    }
+    await confirmCorrection.click();
+    await confirmCorrection.waitFor({state: 'detached'});
+    assert.deepEqual(driverConfirmations, [{document_correction_id: 41}]);
     assert.deepEqual(failures, []);
     console.log(profile + ' PASS');
     await page.close();
