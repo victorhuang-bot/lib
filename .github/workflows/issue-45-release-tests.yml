@@ -1,4 +1,4 @@
-name: Issue 45 release tests
+name: Logistics release tests
 on:
   pull_request:
     branches: [main]
@@ -8,11 +8,17 @@ on:
       - 'requirements*.txt'
       - '.github/workflows/issue-45-release-tests.yml'
 
+  push:
+    branches: [main]
+    paths:
+      - 'app/**'
+
 permissions:
   contents: read
 
 jobs:
   regression:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -24,3 +30,31 @@ jobs:
         run: python -B -m unittest discover -s tests -p 'test_*.py' -v
       - name: PostgreSQL regressions and Issue 45 acceptance
         run: python -B tests/v195_postgres_runner.py --pg-bin /usr/lib/postgresql/16/bin
+      - name: Mobile and desktop quantity workflow
+        run: |
+          npm install --no-save --no-package-lock playwright@1.56.1
+          npx playwright install --with-deps chromium
+          node tests/issue53_browser.mjs
+
+  production-smoke:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify the public production site
+        env:
+          SITE_URL: https://lib.moving-match.com
+        run: |
+          for attempt in {1..48}; do
+            if curl --fail --silent --show-error --max-time 10 "$SITE_URL/health" | jq -e '.ok == true' >/dev/null &&
+               curl --fail --silent --show-error --max-time 10 "$SITE_URL/" > /tmp/library-home.html &&
+               curl --fail --silent --show-error --max-time 10 "$SITE_URL/driver" > /tmp/library-driver.html &&
+               cmp --silent app/static/driver.html /tmp/library-driver.html; then
+              echo "Production health, homepage and deployed driver page returned HTTP 200."
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "Production did not serve the expected driver page within the smoke-test window." >&2
+          exit 1

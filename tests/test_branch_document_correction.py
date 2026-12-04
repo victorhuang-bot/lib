@@ -89,7 +89,7 @@ class DocumentCorrectionCases:
         self.assertEqual(daily['grand']['document'], document or 0)
         row = next(r for r in rows if r['公文收回'] == 22)
         self.assertEqual(row['公文送出'], document)
-        self.assertEqual(row['分館簽收狀態']=='公文更正待確認', bool(pending))
+        self.assertEqual(row['分館簽收狀態']=='數量更正待確認', bool(pending))
 
     def test_document_5_to_4_to_3_and_office_resigning(self):
         did, route, person = self.prepare_stop()
@@ -100,7 +100,7 @@ class DocumentCorrectionCases:
         day = main.today()
         self.assertEqual(self.post(sign, self.payload(did, person, reason=' ')).status_code, 400)
         self.ok(self.post(sign, self.payload(did, person)))
-        self.assert_report(did, None, 1)
+        self.assert_report(did, 5, 1)
         first = self.driver_proposal(did)
         self.assertEqual(first['document'], 4)
         self.ok(self.confirm(did, first['id']))
@@ -121,7 +121,7 @@ class DocumentCorrectionCases:
         self.assertEqual(self.post(propose, correction).status_code, 409)
         self.assertEqual(self.row(did)['status'], 'WAITING_DRIVER_RECONFIRM')
         self.assertIsNone(self.row(did)['driver_confirmed_at'])
-        self.assert_report(did, None, 1)
+        self.assert_report(did, 4, 1)
         status = self.ok(self.client.get(status_url, headers=self.admin))
         self.assertEqual(status['report']['status'], 'AMENDING')
         revision = next(r['review_revision'] for r in status['routes'] if r['id']==route)
@@ -306,6 +306,78 @@ class DocumentCorrectionCases:
         self.assertEqual([(r['route_code'], r['document_final']) for r in deliveries], list(quantities.items()))
         sign_status = self.ok(self.client.get('/api/secretary/sign-status?service_date='+day, headers=self.admin))
         self.assertEqual([r['code'] for r in sign_status['routes']], expected)
+
+    def test_late_signature_preserves_unfilled_fields_and_reviews_explicit_zero(self):
+        did, _, person = self.prepare_stop()
+        path = '/api/branch-session/sign'
+        with self.connection() as c:
+            c.execute("UPDATE deliveries SET status='LATE_BRANCH_PENDING', document_return_final=NULL WHERE id=?", (did,))
+        body = {'delivery_id': did, 'row_version': self.row(did)['row_version'],
+                'signer_id': person, 'signature': signature(4), 'document_return': None}
+        for value in (-1, 1.5, True, ''):
+            self.assertEqual(self.post(path, body | {'inbound': value}).status_code, 400)
+        self.assertEqual(self.post(path, body | {'row_version': -1}).status_code, 409)
+        self.ok(self.post(path, body | {'inbound': 0, 'reason': '補簽現場清點為零'}))
+        self.assertEqual(main.delivery_quantities(self.row(did)), {
+            'document': 5, 'document_return': None, 'outbound': 33, 'inbound': 44})
+        proposal = self.driver_proposal(did)
+        self.assertEqual(proposal['inbound'], 0)
+        self.ok(self.confirm(did, proposal['id']))
+        self.assertEqual(self.row(did)['inbound_final'], 0)
+        self.assertIsNone(self.row(did)['document_return_final'])
+
+    def test_four_quantity_corrections_preserve_effective_reports_and_history(self):
+        did, _, person = self.prepare_stop()
+        self.ok(self.post('/api/branch-session/sign', self.payload(did, person, document=5)))
+        self.ok(self.confirm(did, None))
+        day = self.row(did)['service_date']
+
+        def assert_quantities(expected):
+            month = self.ok(self.client.get('/api/reports/monthly-route-summary', headers=self.admin))
+            self.assertEqual({key: month['grand_total'][key] for key in expected}, expected)
+            with self.connection() as c:
+                daily = main.official_daily_payload(c, day)
+                rows = main.report_rows(c, day, day)
+            self.assertEqual({key: daily['grand'][key] for key in expected}, expected)
+            self.assertEqual([rows[0][label] for label in ('公文送出', '公文收回', '圖書送出', '圖書收回')],
+                             list(expected.values()))
+            response = self.client.get('/api/reports/monthly-boxes.xlsx', headers=self.admin)
+            self.assertEqual(response.status_code, 200)
+            book = load_workbook(io.BytesIO(response.content), read_only=True)
+            try:
+                self.assertEqual(list(book.active.values)[-1],
+                                 ('本月累積', expected['outbound'], expected['inbound']))
+            finally:
+                book.close()
+
+        original = main.delivery_quantities(self.row(did))
+        expected = original.copy()
+        changes = [{key: 0} for key in expected] + [
+            {'document': 7, 'document_return': 8, 'outbound': 9, 'inbound': 10}]
+        for offset, correction in enumerate(changes, start=5):
+            payload = {'delivery_id': did, 'row_version': self.row(did)['row_version'],
+                       'signer_id': person, 'signature': signature(offset), 'reason': '匿名盤點'}
+            path = '/api/branch-session/correct-document'
+            self.ok(self.post(path, payload | correction))
+            self.assertEqual(main.delivery_quantities(self.row(did)), expected)
+            assert_quantities(expected)
+            proposal = self.driver_proposal(did)
+            self.assertEqual({key: proposal[key] for key in correction}, correction)
+            self.ok(self.confirm(did, proposal['id']))
+            expected.update(correction)
+            assert_quantities(expected)
+
+        final = self.row(did)
+        self.assertEqual(final['branch_signature'], signature(4))
+        self.assertEqual(final['correction_signature'], signature(9))
+        with self.connection() as c:
+            audit = c.execute("""SELECT before_json,after_json FROM audit_logs
+                WHERE entity_type='DELIVERY' AND entity_id=? AND action='BRANCH_DOCUMENT_PROPOSED'
+                ORDER BY id""", (str(did),)).fetchall()
+        self.assertEqual(len(audit), 5)
+        self.assertEqual({key: json.loads(audit[0]['before_json'])[key] for key in original}, original)
+        self.assertEqual([json.loads(row['after_json'])['signature'] for row in audit],
+                         [signature(i) for i in range(5,10)])
 
     def test_document_parallel_replay_and_branch_scope(self):
         did, _, person = self.prepare_stop()
