@@ -817,7 +817,7 @@ def branch_expected_on(c,b,service_date):
 
 # A disabled branch may still have real receipts or in-progress work. Keep
 # those rows eligible for reconciliation and historical reporting.
-INACTIVE_UNSTARTED_SQL = """(x.status IN ('WAITING_SECRETARY','WAITING_DRIVER') OR
+INACTIVE_UNSTARTED_SQL = """(x.status IN ('WAITING_SECRETARY','WAITING_DRIVER','VOID') OR
         (x.status='WAITING_BRANCH' AND x.outbound_original IS NULL AND x.outbound_final IS NULL))
     AND x.branch_signature IS NULL AND x.branch_signed_at IS NULL
     AND x.receipt_at IS NULL AND x.driver_confirmed_at IS NULL

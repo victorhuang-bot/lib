@@ -31,6 +31,10 @@ class DisabledReceiptCases:
         self.ok(self.post(f'/api/routes/{rid}/secretary-sign',{'signature':signature(9)},'SECRETARY'))
         self.assertEqual(self.row(dormant)['status'],'WAITING_BRANCH')
         with self.connection() as c:
+            c.execute("UPDATE deliveries SET status='VOID' WHERE id=?",(dormant,))
+        archived=self.ok(self.client.get('/api/dashboard/deliveries',headers=self.admin))
+        self.assertNotIn(dormant,[r['id'] for r in archived])
+        with self.connection() as c:
             c.execute("""UPDATE deliveries SET status='STOP_COMPLETED',branch_signature=?,
                 branch_signed_at=?,inbound_final=7 WHERE id=?""",(signature(7),main.now(),dormant))
             self.assertEqual(sorted(row['圖書收回'] for row in main.report_rows(c,day,day)),[7,44])
