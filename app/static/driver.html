@@ -1,4 +1,4 @@
-<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" type="image/png" href="/static/moving-match-favicon.png"><title>司機工作頁</title><link rel="stylesheet" href="/static/style.css"><style>
+<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" type="image/png" href="/static/moving-match-favicon.png"><title>司機工作頁</title><link rel="stylesheet" href="/static/style.css"><link rel="stylesheet" href="/static/route-identity.css"><style>
 .driver-mobile-summary{display:none}
 @media(max-width:700px){
 .driver-desktop-summary{display:none}
@@ -12,7 +12,7 @@
 }
  .driver-count-rows{display:grid;gap:8px;margin:12px 0}.driver-count-line{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px;border:1px solid #dce3eb;border-radius:10px}.driver-count-line span{font-weight:600}.driver-count-line strong{font-size:20px;font-variant-numeric:tabular-nums;text-align:right}.driver-outbound-qty{display:block;width:100%;min-width:120px;max-width:100%;height:52px;box-sizing:border-box;font-size:20px;font-variant-numeric:tabular-nums;padding:12px 14px;margin:8px 0 12px}</style></head><body><main class="mobile"><div class="card"><h1>今日配送</h1><div id="unlock"><p>請使用司機專屬 QR Code 或網址登入。已啟用的舊裝置仍可使用 PIN。</p><input id="pin" maxlength="4" inputmode="numeric" style="width:100%;font-size:28px;text-align:center"><button class="btn big" style="margin-top:10px" onclick="unlockDriver()">進入今日路線</button></div>
 <div id="routeSwitcher" class="hidden" style="margin:12px 0"></div>
-<div id="list" class="hidden"></div><div id="tomorrowPrefill" class="hidden"></div><div id="routeSigns" class="hidden"></div><div id="msg"></div></div></main><script src="/static/common.js"></script><script>
+<div id="list" class="hidden"></div><div id="tomorrowPrefill" class="hidden"></div><div id="routeSigns" class="hidden"></div><div id="msg"></div></div></main><script src="/static/common.js"></script><script src="/static/route-identity.js"></script><script>
 function fmtDateTime(v){
   if(v===null||v===undefined||v==='') return '—';
   const s=String(v).trim();
@@ -27,7 +27,7 @@ function fmtDateTime(v){
   return s;
 }
 
-let token=sessionStorage.getItem('driver_session_token'),itemMap={},todayDeliveries=[],todayRoutes=[],handoffNotices=[],selectedRoute=null;
+let token=sessionStorage.getItem('driver_session_token'),itemMap={},todayDeliveries=[],todayRoutes=[],handoffNotices=[],selectedRoute=null, taskFilter='all';
 
 async function dapi(url,opt={}){
   opt.headers={...(opt.headers||{}),'Authorization':'Bearer '+token,'Content-Type':'application/json'};
@@ -57,6 +57,7 @@ async function unlockDriver(){
     if(!key)throw new Error('此手機尚未啟用');
     let x=await api('/api/driver/unlock',{method:'POST',body:JSON.stringify({device_key:key,pin:pin.value})});
     token=x.token;
+    sessionStorage.setItem('driver_session_token',token);
     unlock.classList.add('hidden');
     routeSwitcher.classList.remove('hidden');
     list.classList.remove('hidden');
@@ -92,23 +93,9 @@ async function load(){
   itemMap={};
   for(const it of its||[]){(itemMap[it.delivery_id]??=[]).push(it)}
 
-  const available=[...new Set([
-    ...todayRoutes.map(r=>String(r.code)),
-    ...todayDeliveries.map(d=>String(d.route_code))
-  ])].sort((a,b)=>Number(a)-Number(b));
-
-  if(!available.length){
-    selectedRoute=null;
-    routeSwitcher.innerHTML='<button class="btn big" onclick="showClaimPicker()">選擇路線／分館自主接手</button><div class="notice">今日尚無負責站點，可自行接手未開始配送的分館。</div>';
-    list.innerHTML='';
-    routeSigns.innerHTML='';
-    routeSigns.classList.add('hidden');
-    await loadTomorrowPrefill();
-    return;
-  }
-  if(!selectedRoute || !available.includes(String(selectedRoute))) selectedRoute=available[0];
+  const available=driverRouteCodes();
+  if(!available.includes(selectedRoute))selectedRoute=null;
   renderRouteSwitcher(available);
-  routeSwitcher.insertAdjacentHTML('beforeend','<button class="btn alt big" style="margin-top:8px" onclick="showClaimPicker()">選擇其他路線／分館接手</button>');
   renderSelectedRoute();
   await loadRouteSigns();
   await loadTomorrowPrefill();
@@ -163,46 +150,54 @@ async function saveTomorrowQty(id){
   }
 }
 
+function driverRouteCodes(){
+  return [...new Set([...todayRoutes.map(r=>String(r.code)),...todayDeliveries.map(d=>String(d.route_code))])]
+    .sort((a,b)=>a.localeCompare(b,undefined,{numeric:true}));
+}
 function renderRouteSwitcher(routes){
-  const cards=routes.map(code=>{
-    const r=todayRoutes.find(x=>String(x.code)===String(code));
-    const ds=todayDeliveries.filter(x=>String(x.route_code)===String(code));
-    const completed=r?.completed??ds.filter(x=>['STOP_COMPLETED','LATE_BRANCH_PENDING','ADMIN_CLOSED'].includes(x.status)).length;
-    const total=r?.total??ds.length;
-    const signed=r?.status==='DRIVER_SIGNED';
-    const active=String(selectedRoute)===String(code);
-    return `<button onclick="selectRoute('${code}')" style="border:${active?'3px solid #172230':'1px solid #cfd7e3'};background:${active?'#eef3f8':'#fff'};border-radius:14px;padding:12px 16px;text-align:left;min-width:132px">
-      <b style="font-size:20px">${code}線</b><br>
-      <span style="font-size:14px">${completed}/${total} 站${signed?'｜已簽名':''}</span>
-    </button>`;
-  }).join('');
-  routeSwitcher.innerHTML=`<div class="card" style="padding:14px">
-    <div style="font-weight:700;margin-bottom:8px">今日負責路線｜同一支手機可直接切換</div>
-    <div class="muted" style="margin-bottom:10px">目前作業：<b>${selectedRoute}線</b>。每條路線進度與簽名獨立。</div>
-    <div style="display:flex;gap:8px;flex-wrap:wrap">${cards}</div>
+  const filters=[['all','全部'],['home','本線'],['support','跨線支援']];
+  routeSwitcher.innerHTML=`<div class="card">
+    <h2>配送任務</h2>
+    <div class="route-controls" aria-label="任務類型">${filters.map(([value,label])=>
+      `<button class="btn alt" aria-pressed="${taskFilter===value}" onclick="filterDriverTasks('${value}')">${label}</button>`).join('')}</div>
+    <div class="route-controls" aria-label="篩選路線">${routes.map((code,index)=>
+      `<button class="btn alt" aria-pressed="${selectedRoute===code}" onclick="selectDriverRoute(${index})">${routeIdentity(code)}</button>`).join('')}</div>
+    <div class="route-controls"><button class="btn alt" onclick="load()">更新任務</button>
+    <button class="btn alt" onclick="showClaimPicker()">自主接手</button></div>
   </div>`;
 }
 
-async function selectRoute(code){
-  selectedRoute=String(code);
-  const routes=[...new Set([
-    ...todayRoutes.map(r=>String(r.code)),
-    ...todayDeliveries.map(d=>String(d.route_code))
-  ])].sort((a,b)=>Number(a)-Number(b));
-  renderRouteSwitcher(routes);
+async function filterDriverTasks(filter){
+  taskFilter=filter;
+  selectedRoute=null;
+  renderRouteSwitcher(driverRouteCodes());
   renderSelectedRoute();
   await loadRouteSigns();
-  window.scrollTo({top:0,behavior:'smooth'});
+}
+
+async function selectDriverRoute(index){
+  const codes=driverRouteCodes(),code=codes[index];
+  selectedRoute=selectedRoute===code?null:code;
+  renderRouteSwitcher(codes);
+  renderSelectedRoute();
+  await loadRouteSigns();
+}
+
+function matchesDriverTasks(row,code){
+  return (!selectedRoute||String(code)===selectedRoute)
+    && (taskFilter==='all'||Boolean(row.is_support)===(taskFilter==='support'));
 }
 
 function renderSelectedRoute(){
-  const x=todayDeliveries.filter(d=>String(d.route_code)===String(selectedRoute));
-  const hn=handoffNotices.filter(h=>String(h.route_code)===String(selectedRoute));
-  const notice=hn.length?hn.map(h=>`<div class="notice"><b>今日有臨時接手任務</b><br>${h.route_code}線｜原司機：${h.from_driver}<br>接手起點：${h.start_branch}<br>原因：${h.reason}<br>尚餘 ${h.remaining} 站</div>`).join(''):'';
-
-  list.innerHTML=`<div class="card" style="background:#f7f9fc"><h2 style="margin:0">目前：${selectedRoute}線</h2><div class="muted">以下只顯示 ${selectedRoute} 線分館，避免跨路線誤填。</div></div>`+
-    notice+
-    x.map(d=>`<div class="card"><h2>${d.route_code}線｜${d.branch_name}</h2><div class="status">${statusText(d.status)}</div>${outboundEditor(d)}${d.status==='WAITING_DRIVER_CONFIRM'||d.status==='WAITING_DRIVER_RECONFIRM'?review(d):''}${d.status==='WAITING_BRANCH'?`<div class="notice" style="margin-top:10px">送出數量已儲存，等待分館簽收。若分館今日無法簽名，可先完成今日運送並改為稍後補簽。</div><button class="btn alt big" style="margin-top:8px" onclick="deferBranchSign(${d.id})">本站運送完成・分館稍後補簽</button>`:''}${d.status==='LATE_BRANCH_PENDING'?lateInboundEditor(d):''}${d.status==='WAITING_BRANCH_CORRECTION'?`<div class="notice" style="margin-top:10px">已請分館更正，等待分館重新簽名。</div>`:''}${d.status==='STOP_COMPLETED'?`<div class="ok">本站完成 ${fmtDateTime(d.driver_confirmed_at)}</div>`:''}</div>`).join('');
+  const visible=todayDeliveries.filter(d=>matchesDriverTasks(d,d.route_code));
+  const renderStops=rows=>
+    rows.map(d=>`<div class="card"><h3 class="route-task-title">${routeIdentity(d.route_code)} ${escapeText(d.branch_name)}</h3><div class="status">${statusText(d.status)}</div>${outboundEditor(d)}${d.status==='WAITING_DRIVER_CONFIRM'||d.status==='WAITING_DRIVER_RECONFIRM'?review(d):''}${d.status==='WAITING_BRANCH'?`<div class="notice" style="margin-top:10px">送出數量已儲存，等待分館簽收。若分館今日無法簽名，可先完成今日運送並改為稍後補簽。</div><button class="btn alt big" style="margin-top:8px" onclick="deferBranchSign(${d.id})">本站運送完成・分館稍後補簽</button>`:''}${d.status==='LATE_BRANCH_PENDING'?lateInboundEditor(d):''}${d.status==='WAITING_BRANCH_CORRECTION'?`<div class="notice" style="margin-top:10px">已請分館更正，等待分館重新簽名。</div>`:''}${d.status==='STOP_COMPLETED'?`<div class="ok">本站完成 ${fmtDateTime(d.driver_confirmed_at)}</div>`:''}</div>`).join('');
+  const groups=[['home','本線任務',false],['support','跨線支援',true]];
+  list.innerHTML=groups.filter(([key])=>taskFilter==='all'||taskFilter===key).map(([,label,support])=>{
+    const rows=visible.filter(d=>Boolean(d.is_support)===support);
+    return `<section class="route-task-group" aria-label="${label}"><h2>${label}</h2>
+      ${rows.length?renderStops(rows):'<p class="muted">目前沒有符合條件的站點。</p>'}</section>`;
+  }).join('');
 }
 const DRIVER_ITEM_LABELS={
   DOCUMENT_BAG:'公文袋',ATTACHMENT_BAG:'附件袋',PRIZE:'獎品',CONSUMABLE:'耗材',
@@ -242,7 +237,7 @@ async function corr(id){let current=document.querySelector('[data-inbound="'+id+
 async function deferBranchSign(id){if(!confirm('確認本站今日運送已完成，分館改為之後補填數量與簽名？\n分館修改已填數量時，司機須再次確認。'))return;try{await dapi('/api/driver/deliveries/'+id+'/defer-branch-sign',{method:'POST'});await load()}catch(e){alert(e.message)}}
 
 async function loadRouteSigns(){
-  const rs=(todayRoutes||[]).filter(r=>String(r.code)===String(selectedRoute));
+  const rs=todayRoutes.filter(r=>matchesDriverTasks(r,r.code));
   routeSigns.classList.toggle('hidden',!rs.length);
   const cards=[];
   for(const r of rs){
@@ -293,7 +288,7 @@ function routeSummaryCard(sm,signed,canSign,progress){
     canSign?
     `<p class="notice">請核對目前已填資料；待補簽分館不影響今日路線簽名。</p><canvas id="rs${r.id}" width="650" height="190" style="width:100%;border:2px dashed #b8c0cc;border-radius:12px;touch-action:none"></canvas><button class="btn alt big" onclick="clearRouteSig(${r.id})">清除簽名</button><button class="btn big" style="margin-top:8px" onclick="signRoute(${r.id})">確認今日運送並簽署本人站點</button>`:
     '<div class="notice">您負責的站點尚未全部完成運送。</div>';
-  return `<div class="card"><h2>${r.code}線｜今日路線總表</h2>${status}${warning}<div class="driver-desktop-summary" style="overflow:auto"><table><thead><tr><th>分館</th><th>公文－總館送出</th><th>公文－分館送出</th><th>圖書－倉庫送出（箱）</th><th>圖書－分館送出（箱）</th></tr></thead><tbody>${rows}${driverTotalsRow(t,'本線已填合計')}</tbody></table></div><div class="driver-mobile-summary">${sm.stops.map(x=>driverQuantityCards({document:x.document_final,document_return:x.document_return_final,outbound:x.outbound_final,inbound:x.inbound_final},x.branch_name)).join('')}${driverQuantityCards(t,'本線已填合計')}</div>${sign}</div>`;
+  return `<div class="card"><h2>${routeIdentity(r.code)} 今日路線總表</h2>${status}${warning}<div class="driver-desktop-summary" style="overflow:auto"><table><thead><tr><th>分館</th><th>公文－總館送出</th><th>公文－分館送出</th><th>圖書－倉庫送出（箱）</th><th>圖書－分館送出（箱）</th></tr></thead><tbody>${rows}${driverTotalsRow(t,'本線已填合計')}</tbody></table></div><div class="driver-mobile-summary">${sm.stops.map(x=>driverQuantityCards({document:x.document_final,document_return:x.document_return_final,outbound:x.outbound_final,inbound:x.inbound_final},x.branch_name)).join('')}${driverQuantityCards(t,'本線已填合計')}</div>${sign}</div>`;
 }
 function setupRouteCanvas(id){const c=document.getElementById('rs'+id);if(!c||c.dataset.ready)return;c.dataset.ready='1';const ctx=c.getContext('2d');ctx.lineWidth=3;ctx.lineCap='round';let on=false;const pos=e=>{const r=c.getBoundingClientRect(),t=e.touches?e.touches[0]:e;return [(t.clientX-r.left)*c.width/r.width,(t.clientY-r.top)*c.height/r.height]};const st=e=>{on=true;c.dataset.dirty='1';let [x,y]=pos(e);ctx.beginPath();ctx.moveTo(x,y);e.preventDefault()};const mv=e=>{if(!on)return;let [x,y]=pos(e);ctx.lineTo(x,y);ctx.stroke();e.preventDefault()};const en=e=>{on=false};c.addEventListener('mousedown',st);c.addEventListener('mousemove',mv);window.addEventListener('mouseup',en);c.addEventListener('touchstart',st,{passive:false});c.addEventListener('touchmove',mv,{passive:false});c.addEventListener('touchend',en,{passive:false})}
 function clearRouteSig(id){const c=document.getElementById('rs'+id);c.getContext('2d').clearRect(0,0,c.width,c.height);c.dataset.dirty=''}

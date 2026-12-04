@@ -941,7 +941,7 @@ def require_user(req, roles=None):
             '/api/dashboard/', '/api/pending-', '/api/secretary/',
             '/api/schedule-exceptions', '/api/deliveries/',
             '/api/history/', '/api/reports/', '/api/email/',
-            '/api/route-handoffs', '/api/events',
+            '/api/route-handoffs', '/api/events', '/api/emergency-dispatch',
         )
         read_only_directories=(
             '/api/branches', '/api/drivers', '/api/routes',
@@ -1175,7 +1175,7 @@ def dashboard(req:Request):
     c.close(); return {'date':today(),'total':total,'completed':completed,'waiting_branch':counts.get('WAITING_BRANCH',0),'late_pending':counts.get('LATE_BRANCH_PENDING',0),'waiting_driver':counts.get('WAITING_DRIVER',0),'waiting_driver_confirm':counts.get('WAITING_DRIVER_CONFIRM',0)+counts.get('WAITING_DRIVER_RECONFIRM',0),'waiting_correction':counts.get('WAITING_BRANCH_CORRECTION',0),'routes':[dict(x) for x in routes]}
 @app.get('/api/dashboard/deliveries')
 def dashboard_deliveries(req:Request, status:str|None=None, route:str|None=None, search:str|None=None):
-    require_user(req,['ADMIN','SECRETARY','SECRETARIAT']); c=db(); q=f'''SELECT x.*,CASE WHEN {PENDING_DOCUMENT_SQL} THEN 1 ELSE 0 END document_corrections_pending,b.code branch_code,b.name branch_name,r.code route_code,d.name driver_name FROM deliveries x JOIN branches b ON b.id=x.branch_id JOIN daily_routes dr ON dr.id=x.daily_route_id JOIN routes r ON r.id=dr.route_id LEFT JOIN drivers d ON d.id=dr.driver_id WHERE x.service_date=?'''; args=[today()]
+    require_user(req,['ADMIN','SECRETARY','SECRETARIAT']); c=db(); q=f'''SELECT x.*,CASE WHEN {PENDING_DOCUMENT_SQL} THEN 1 ELSE 0 END document_corrections_pending,b.code branch_code,b.name branch_name,r.code route_code,d.name driver_name,sd.name support_driver FROM deliveries x JOIN branches b ON b.id=x.branch_id JOIN daily_routes dr ON dr.id=x.daily_route_id JOIN routes r ON r.id=dr.route_id LEFT JOIN drivers d ON d.id=dr.driver_id LEFT JOIN delivery_driver_assignments da ON da.delivery_id=x.id LEFT JOIN drivers sd ON sd.id=da.driver_id AND da.driver_id<>dr.driver_id WHERE x.service_date=?'''; args=[today()]
     if status:q+=' AND x.status=?';args.append(status)
     if route:q+=' AND r.code=?';args.append(route)
     if search:q+=' AND b.name LIKE ?';args.append('%'+search+'%')
@@ -1424,7 +1424,7 @@ def validate_office_document_review(c, entity_type, entity_id, payload):
 
 @app.get('/api/driver/today')
 def driver_today(req:Request):
-    s=driver_auth(req); c=db(); rows=[dict(x) for x in c.execute(f'''SELECT x.*,b.name branch_name,b.code branch_code,r.code route_code FROM deliveries x JOIN branches b ON b.id=x.branch_id JOIN daily_routes dr ON dr.id=x.daily_route_id JOIN routes r ON r.id=dr.route_id LEFT JOIN delivery_driver_assignments dda ON dda.delivery_id=x.id WHERE ((x.service_date=? AND b.active=1) OR ({PENDING_DOCUMENT_SQL})) AND COALESCE(dda.driver_id,dr.driver_id)=? AND x.status<>'VOID' ORDER BY r.code,b.stop_order''',(today(),s['driver_id'])).fetchall()]
+    s=driver_auth(req); c=db(); rows=[dict(x) for x in c.execute(f'''SELECT x.*,b.name branch_name,b.code branch_code,r.code route_code, CASE WHEN dda.driver_id<>dr.driver_id THEN 1 ELSE 0 END is_support FROM deliveries x JOIN branches b ON b.id=x.branch_id JOIN daily_routes dr ON dr.id=x.daily_route_id JOIN routes r ON r.id=dr.route_id LEFT JOIN delivery_driver_assignments dda ON dda.delivery_id=x.id WHERE ((x.service_date=? AND b.active=1) OR ({PENDING_DOCUMENT_SQL})) AND COALESCE(dda.driver_id,dr.driver_id)=? AND x.status<>'VOID' ORDER BY r.code,b.stop_order''',(today(),s['driver_id'])).fetchall()]
     for row in rows:
         proposal=pending_document_correction(c,row)
         if proposal:
@@ -1630,12 +1630,13 @@ def route_driver_signatures(c,rid):
 @app.get('/api/driver/routes/today')
 def driver_routes_today(req:Request):
     s=driver_auth(req);c=db()
-    rows=[dict(x) for x in c.execute("""SELECT dr.id,r.code,r.name,dr.status,dr.driver_signed_at,dr.driver_signature,dr.secretary_signature,dr.secretary_signed_at,
+    rows=[dict(x) for x in c.execute("""SELECT dr.id,r.code,r.name,dr.driver_id,dr.status,dr.driver_signed_at,dr.driver_signature,dr.secretary_signature,dr.secretary_signed_at,
       (SELECT COUNT(*) FROM deliveries x LEFT JOIN delivery_driver_assignments a ON a.delivery_id=x.id WHERE x.daily_route_id=dr.id AND x.status<>'VOID' AND COALESCE(a.driver_id,dr.driver_id)=?) total,
       (SELECT COUNT(*) FROM deliveries x LEFT JOIN delivery_driver_assignments a ON a.delivery_id=x.id WHERE x.daily_route_id=dr.id AND x.status IN ('STOP_COMPLETED','LATE_BRANCH_PENDING','ADMIN_CLOSED') AND COALESCE(a.driver_id,dr.driver_id)=?) completed
       FROM daily_routes dr JOIN routes r ON r.id=dr.route_id WHERE dr.service_date=?
       AND EXISTS(SELECT 1 FROM deliveries x LEFT JOIN delivery_driver_assignments a ON a.delivery_id=x.id WHERE x.daily_route_id=dr.id AND x.status<>'VOID' AND COALESCE(a.driver_id,dr.driver_id)=?) ORDER BY r.code""",(s['driver_id'],s['driver_id'],today(),s['driver_id'])).fetchall()]
     for row in rows:
+        row['is_support']=row['driver_id']!=s['driver_id']
         row['segment_signed_at']=next((v['signed_at'] for v in route_driver_signatures(c,row['id'])['signatures'] if v['driver_id']==s['driver_id']),None)
     c.close();return rows
 
@@ -2017,7 +2018,7 @@ async def update_branch_signer(req:Request,signer_id:int):
 def branch_today(req:Request):
     s=branch_auth(req); c=db()
     try:
-        x=c.execute('SELECT x.*,b.name branch_name FROM deliveries x JOIN branches b ON b.id=x.branch_id WHERE x.id=? AND x.branch_id=?',(s['delivery_id'],s['branch_id'])).fetchone()
+        x=c.execute('SELECT x.*,b.name branch_name,r.code route_code FROM deliveries x JOIN branches b ON b.id=x.branch_id LEFT JOIN daily_routes dr ON dr.id=x.daily_route_id LEFT JOIN routes r ON r.id=dr.route_id WHERE x.id=? AND x.branch_id=?',(s['delivery_id'],s['branch_id'])).fetchone()
         if not x:
             branch=c.execute('SELECT name FROM branches WHERE id=? AND active=1',(s['branch_id'],)).fetchone()
             if not branch: raise HTTPException(403,'分館已停用')
@@ -2908,7 +2909,36 @@ def daily_route_list(req:Request, service_date:str|None=None):
     c.close(); return rows
 @app.patch('/api/daily-routes/{drid}/driver')
 async def assign_driver(req:Request,drid:int):
-    u=require_user(req,['ADMIN']); p=await req.json(); did=int(p.get('driver_id')); c=db(); c.execute('UPDATE daily_routes SET driver_id=? WHERE id=?',(did,drid)); audit(c,'USER',u['id'],u['role'],'ASSIGN_DAILY_DRIVER','DAILY_ROUTE',drid,after={'driver_id':did}); c.commit(); c.close(); await publish({'type':'route.updated','id':drid}); return {'ok':True}
+    u=require_user(req,['ADMIN'])
+    p=await req.json()
+    did=p.get('driver_id')
+    if type(did) is not int:
+        raise HTTPException(400,'請選擇司機')
+    c=db()
+    try:
+        lock_schedule_writes(c)
+        route=c.execute('SELECT * FROM daily_routes WHERE id=?',(drid,)).fetchone()
+        if not route:
+            raise HTTPException(404,'找不到路線')
+        if not c.execute('SELECT 1 FROM drivers WHERE id=? AND active=1',(did,)).fetchone():
+            raise HTTPException(400,'司機不存在或已停用')
+        if route['driver_id']==did:
+            return {'ok':True}
+        if (route['secretary_signed_at'] or route['driver_signed_at']
+            or is_report_locked(c,route['service_date'])
+            or c.execute('SELECT 1 FROM route_handoffs WHERE daily_route_id=?',(drid,)).fetchone()
+            or any(not dispatch_eligible(row) or row['status']=='WAITING_BRANCH'
+                   or row['outbound_original'] is not None for row in dispatch_stops(c,drid))):
+            raise HTTPException(409,'任務已有交接或已開始，請使用緊急調度')
+        c.execute('UPDATE daily_routes SET driver_id=? WHERE id=?',(did,drid))
+        c.execute('UPDATE deliveries SET row_version=row_version+1 WHERE daily_route_id=?',(drid,))
+        audit(c,'USER',u['id'],u['role'],'ASSIGN_DAILY_DRIVER','DAILY_ROUTE',drid,
+              before={'driver_id':route['driver_id']},after={'driver_id':did})
+        c.commit()
+    finally:
+        c.close()
+    await publish({'type':'route.updated','id':drid})
+    return {'ok':True}
 
 
 @app.get('/api/history/receipts')
@@ -3315,13 +3345,153 @@ async def route_handoff(rid:int,req:Request):
     if start['status'] not in ('WAITING_SECRETARY','WAITING_DRIVER'): c.close(); raise HTTPException(409,'只能從尚未開始的分館交接')
     target_driver=c.execute('SELECT id FROM drivers WHERE id=? AND active=1',(to_driver,)).fetchone()
     if not target_driver: c.close(); raise HTTPException(400,'接手司機不存在或已停用')
+    if is_report_locked(c,dr['service_date']) or c.execute(
+        'SELECT 1 FROM route_segment_signatures WHERE daily_route_id=? AND driver_id=?',(rid,to_driver)).fetchone():
+        c.close(); raise HTTPException(409,'路線已簽署或日報已鎖定')
     htime=now(); cur=c.execute('INSERT INTO route_handoffs(service_date,daily_route_id,from_driver_id,to_driver_id,start_delivery_id,reason,note,created_by,created_at) VALUES(?,?,?,?,?,?,?,?,?)',(dr['service_date'],rid,dr['driver_id'],to_driver,start_id,reason,note,u['id'],htime)); hid=cur.lastrowid
     targets=c.execute("SELECT x.id FROM deliveries x JOIN branches b ON b.id=x.branch_id WHERE x.daily_route_id=? AND b.stop_order>=? AND x.status!='STOP_COMPLETED' ORDER BY b.stop_order",(rid,start['stop_order'])).fetchall()
+    reassigned=0
     for x in targets:
         existing=c.execute('SELECT * FROM deliveries WHERE id=?',(x['id'],)).fetchone()
         if existing['status'] not in ('WAITING_SECRETARY','WAITING_DRIVER') or existing['outbound_original'] is not None or existing['branch_signed_at'] or existing['driver_confirmed_at']: continue
-        c.execute('INSERT INTO delivery_driver_assignments(delivery_id,driver_id,assigned_at,handoff_id) VALUES(?,?,?,?) ON CONFLICT(delivery_id) DO UPDATE SET driver_id=excluded.driver_id,assigned_at=excluded.assigned_at,handoff_id=excluded.handoff_id',(x['id'],to_driver,htime,hid))
-    audit(c,'USER',u['id'],u['role'],'DRIVER_HANDOFF','DAILY_ROUTE',rid,after={'from_driver_id':dr['driver_id'],'to_driver_id':to_driver,'start_delivery_id':start_id,'count':len(targets),'reason':reason,'note':note});c.commit();c.close();await publish({'type':'route.handoff','id':rid});return {'ok':True,'reassigned':len(targets)}
+        if c.execute('SELECT 1 FROM delivery_driver_assignments WHERE delivery_id=?',(x['id'],)).fetchone(): continue
+        c.execute('INSERT INTO delivery_driver_assignments(delivery_id,driver_id,assigned_at,handoff_id) VALUES(?,?,?,?)',(x['id'],to_driver,htime,hid))
+        c.execute('UPDATE deliveries SET row_version=row_version+1 WHERE id=?',(x['id'],))
+        reassigned+=1
+    if not reassigned:
+        c.close();raise HTTPException(409,'沒有可交接站點')
+    audit(c,'USER',u['id'],u['role'],'DRIVER_HANDOFF','DAILY_ROUTE',rid,after={'from_driver_id':dr['driver_id'],'to_driver_id':to_driver,'start_delivery_id':start_id,'count':reassigned,'reason':reason,'note':note});c.commit();c.close();await publish({'type':'route.handoff','id':rid});return {'ok':True,'reassigned':reassigned}
+
+DISPATCH_ROLES = ['ADMIN','SECRETARY','SECRETARIAT']
+DISPATCH_REASONS = ('事故','故障','請假','量大','其他')
+DISPATCH_STATES = ('WAITING_SECRETARY','WAITING_DRIVER','WAITING_BRANCH')
+
+
+def dispatch_stops(c, rid):
+    return c.execute("""SELECT x.id,x.row_version,x.status,x.outbound_original,x.branch_signed_at,
+        x.branch_signature,x.driver_confirmed_at,b.name branch_name,
+        dr.driver_id original_driver_id,COALESCE(a.driver_id,dr.driver_id) owner_id,
+        a.driver_id support_driver_id,d.name owner_name
+        FROM deliveries x JOIN daily_routes dr ON dr.id=x.daily_route_id
+        JOIN branches b ON b.id=x.branch_id
+        LEFT JOIN delivery_driver_assignments a ON a.delivery_id=x.id
+        LEFT JOIN drivers d ON d.id=COALESCE(a.driver_id,dr.driver_id)
+        WHERE x.daily_route_id=? AND x.status<>'VOID' ORDER BY b.stop_order,x.id""",(rid,)).fetchall()
+
+
+def dispatch_eligible(stop):
+    return (stop['status'] in DISPATCH_STATES and not stop['branch_signed_at']
+            and not stop['branch_signature'] and not stop['driver_confirmed_at'])
+
+
+@app.get('/api/emergency-dispatch')
+def emergency_dispatch_options(req:Request, service_date:str|None=None):
+    require_user(req,DISPATCH_ROLES)
+    day=service_date or today()
+    try:
+        date.fromisoformat(day)
+    except ValueError:
+        raise HTTPException(400,'配送日期格式錯誤')
+    c=db()
+    try:
+        routes=[dict(row) for row in c.execute(f"""SELECT dr.id,r.code,r.name,d.name original_driver,
+            dr.status,dr.secretary_signed_at FROM daily_routes dr JOIN routes r ON r.id=dr.route_id
+            LEFT JOIN drivers d ON d.id=dr.driver_id WHERE dr.service_date=?
+            ORDER BY {route_code_order()}""",(day,)).fetchall()]
+        locked=is_report_locked(c,day)
+        for route in routes:
+            route['stops']=[dict(row) | {'eligible':dispatch_eligible(row) and not locked
+                and day>=today() and not route['secretary_signed_at'] and route['status']!='DRIVER_SIGNED'}
+                for row in dispatch_stops(c,route['id'])]
+            for stop in route['stops']:
+                stop.pop('branch_signature')
+            route['history']=[dict(row) for row in c.execute("""SELECT h.id,h.start_delivery_id,
+                b.name branch_name,fd.name from_driver,td.name to_driver,h.reason,h.note,h.created_at,
+                u.username operator FROM route_handoffs h
+                JOIN deliveries x ON x.id=h.start_delivery_id JOIN branches b ON b.id=x.branch_id
+                LEFT JOIN drivers fd ON fd.id=h.from_driver_id LEFT JOIN drivers td ON td.id=h.to_driver_id
+                LEFT JOIN users u ON u.id=h.created_by WHERE h.daily_route_id=? ORDER BY h.id DESC""",
+                (route['id'],)).fetchall()]
+        drivers=[dict(row) for row in c.execute('SELECT id,name FROM drivers WHERE active=1 ORDER BY name').fetchall()]
+        return {'service_date':day,'routes':routes,'drivers':drivers,'reasons':DISPATCH_REASONS}
+    finally:
+        c.close()
+
+
+@app.post('/api/emergency-dispatch/{rid}')
+async def emergency_dispatch(rid:int,req:Request):
+    user=require_user(req,DISPATCH_ROLES)
+    payload=await req.json()
+    if not isinstance(payload,dict):
+        raise HTTPException(400,'調度資料格式錯誤')
+    reason=payload.get('reason')
+    note=payload.get('note','')
+    mode=payload.get('mode')
+    target=payload.get('driver_id')
+    versions=payload.get('versions')
+    if (reason not in DISPATCH_REASONS or not isinstance(note,str) or len(note)>500
+        or (reason=='其他' and not note.strip()) or mode not in ('selected','remaining','revoke')
+        or (mode!='revoke' and type(target) is not int)
+        or not isinstance(versions,dict) or not versions
+        or any(not key.isascii() or not key.isdecimal() or type(value) is not int
+               for key,value in versions.items())):
+        raise HTTPException(400,'請選擇調度範圍、原因及接手司機')
+    c=db()
+    try:
+        lock_schedule_writes(c)
+        route=c.execute('SELECT * FROM daily_routes WHERE id=?',(rid,)).fetchone()
+        if not route:
+            raise HTTPException(404,'找不到來源路線')
+        day=route['service_date']
+        if day<today() or route['secretary_signed_at'] or route['status']=='DRIVER_SIGNED' or is_report_locked(c,day):
+            raise HTTPException(409,'僅可調度今日或未來尚未簽核的配送')
+        eligible={str(row['id']):row for row in dispatch_stops(c,rid) if dispatch_eligible(row)}
+        if mode=='remaining' and set(eligible)!=set(versions):
+            raise HTTPException(409,'未完成站點已變更，請更新清單')
+        for key,version in versions.items():
+            if key not in eligible or eligible[key]['row_version']!=version:
+                raise HTTPException(409,'站點狀態或責任人已變更，請更新清單')
+        targets=[eligible[key] for key in versions]
+        if mode=='revoke' and any(row['support_driver_id'] is None for row in targets):
+            raise HTTPException(409,'所選站點沒有支援司機')
+        changes=[(row, row['original_driver_id'] if mode=='revoke' else target)
+                 for row in targets if mode=='revoke' or row['owner_id']!=target]
+        if not changes:
+            raise HTTPException(409,'所選站點已由此司機負責')
+        if any(row['status']=='WAITING_BRANCH' or row['outbound_original'] is not None for row,_ in changes):
+            if payload.get('confirm_started') is not True:
+                raise HTTPException(409,'請確認已與原責任人完成配送中站點的交接')
+        for row,driver_id in changes:
+            if not c.execute('SELECT id FROM drivers WHERE id=? AND active=1',(driver_id,)).fetchone():
+                raise HTTPException(400,'接手司機不存在或已停用')
+            if c.execute('SELECT 1 FROM route_segment_signatures WHERE daily_route_id=? AND driver_id=?',
+                         (rid,driver_id)).fetchone():
+                raise HTTPException(409,'接手司機已簽署此路線，無法追加站點')
+            if row['owner_id'] is None:
+                raise HTTPException(409,'請先為來源路線指定原司機')
+        stamp=now()
+        for row,driver_id in changes:
+            did=row['id']
+            handoff=c.execute("""INSERT INTO route_handoffs(service_date,daily_route_id,from_driver_id,
+                to_driver_id,start_delivery_id,reason,note,created_by,created_at) VALUES(?,?,?,?,?,?,?,?,?)""",
+                (day,rid,row['owner_id'],driver_id,did,reason,note.strip(),user['id'],stamp)).lastrowid
+            if driver_id==row['original_driver_id']:
+                c.execute('DELETE FROM delivery_driver_assignments WHERE delivery_id=?',(did,))
+            else:
+                c.execute("""INSERT INTO delivery_driver_assignments(delivery_id,driver_id,assigned_at,handoff_id)
+                  VALUES(?,?,?,?) ON CONFLICT(delivery_id) DO UPDATE SET driver_id=excluded.driver_id,
+                  assigned_at=excluded.assigned_at,handoff_id=excluded.handoff_id""",(did,driver_id,stamp,handoff))
+            c.execute('UPDATE deliveries SET row_version=row_version+1 WHERE id=?',(did,))
+            audit(c,'USER',user['id'],user['role'],'EMERGENCY_DISPATCH','DELIVERY',did,
+                before={'driver_id':row['owner_id'],'status':row['status']},
+                after={'driver_id':driver_id,'original_driver_id':row['original_driver_id'],
+                       'route_id':rid,'handoff_id':handoff,'mode':mode},reason=reason)
+        c.commit()
+    finally:
+        c.close()
+    await publish({'type':'route.handoff','id':rid})
+    return {'ok':True,'reassigned':len(changes)}
+
 
 # Unified station ownership: driver self-claim and secretary reassignment share
 # delivery_driver_assignments and route_handoffs, never rewrite signed stops.
@@ -3353,7 +3523,11 @@ async def driver_claim_stations(req:Request):
         dr=c.execute('SELECT * FROM daily_routes WHERE id=? AND service_date=?',(rid,today())).fetchone()
         start=c.execute('SELECT x.id,b.stop_order FROM deliveries x JOIN branches b ON b.id=x.branch_id WHERE x.id=? AND x.daily_route_id=?',(start_id,rid)).fetchone()
         if not dr or not start: raise HTTPException(404,'找不到今日路線或分館')
-        if dr['secretary_signed_at']: raise HTTPException(409,'路線已完成總館簽核')
+        if dr['secretary_signed_at'] or is_report_locked(c,today()):
+            raise HTTPException(409,'路線已完成總館簽核或日報已鎖定')
+        if c.execute('SELECT 1 FROM route_segment_signatures WHERE daily_route_id=? AND driver_id=?',
+                     (rid,s['driver_id'])).fetchone():
+            raise HTTPException(409,'已簽署此路線，無法追加站點')
         targets=c.execute("""SELECT x.*,COALESCE(a.driver_id,dr.driver_id) owner_id
           FROM deliveries x JOIN branches b ON b.id=x.branch_id
           JOIN daily_routes dr ON dr.id=x.daily_route_id
@@ -3379,6 +3553,7 @@ async def driver_claim_stations(req:Request):
               (today(),rid,x['owner_id'],s['driver_id'],x['id'],'DRIVER_SELF_CLAIM','司機自主接手',None,stamp))
             c.execute('INSERT INTO delivery_driver_assignments(delivery_id,driver_id,assigned_at,handoff_id) VALUES(?,?,?,?)',
               (x['id'],s['driver_id'],stamp,cur.lastrowid))
+            c.execute('UPDATE deliveries SET row_version=row_version+1 WHERE id=?',(x['id'],))
             audit(c,'DRIVER',s['driver_id'],'DRIVER','SELF_CLAIM_STATION','DELIVERY',x['id'],
               before={'driver_id':x['owner_id']},after={'driver_id':s['driver_id'],'route_id':rid})
         c.commit()

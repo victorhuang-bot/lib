@@ -35,6 +35,11 @@ jobs:
           npm install --no-save --no-package-lock playwright@1.56.1
           npx playwright install --with-deps chromium
           node tests/issue53_browser.mjs
+          node tests/issue55_browser.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dispatch-browser-screenshots
+          path: browser-artifacts/
 
   production-smoke:
     if: github.event_name == 'push'
