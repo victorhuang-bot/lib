@@ -28,6 +28,7 @@ for key in list(os.environ):
 os.environ['APP_ENV']='test'
 import test_v195_manual_postponement as cases
 from test_branch_document_correction import DocumentCorrectionCases
+from test_emergency_dispatch import EmergencyDispatchCases
 from fastapi.testclient import TestClient
 from app import main
 import psycopg
@@ -105,6 +106,10 @@ class PostgreSQLDocumentCorrectionTests(DocumentCorrectionCases, PostgreSQLFixtu
                           (table,))
 
 
+class PostgreSQLEmergencyDispatchTests(EmergencyDispatchCases, PostgreSQLDocumentCorrectionTests):
+    pass
+
+
 def run():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--pg-bin',required=True,type=Path)
@@ -119,7 +124,7 @@ def run():
             subprocess.run([str(binary/'pg_ctl'),'-D',str(data),'-l',str(root/'postgres.log'),
                             '-o',f"-h '' -k {sock} -p 55495",'-w','start'],check=True,stdout=subprocess.DEVNULL)
             started=True;PostgreSQLFixture.socket_dir=sock
-            test_classes=(PostgreSQLManualTests, PostgreSQLDocumentCorrectionTests)
+            test_classes=(PostgreSQLManualTests, PostgreSQLEmergencyDispatchTests)
             suite=unittest.TestSuite(unittest.defaultTestLoader.loadTestsFromTestCase(cls) for cls in test_classes)
             result=unittest.TextTestRunner(verbosity=2).run(suite)
             report={'engine':'PostgreSQL','version':PostgreSQLManualTests.version,
