@@ -954,7 +954,7 @@ def require_user(req, roles=None):
             '/api/dashboard/', '/api/pending-', '/api/secretary/',
             '/api/schedule-exceptions', '/api/deliveries/',
             '/api/history/', '/api/reports/', '/api/email/',
-            '/api/route-handoffs', '/api/events', '/api/emergency-dispatch',
+            '/api/route-handoffs', '/api/events', '/api/emergency-dispatch', '/api/office-driver-info',
         )
         read_only_directories=(
             '/api/branches', '/api/drivers', '/api/routes',
@@ -1353,6 +1353,139 @@ REPORT_DOCUMENT_SQL = "x.document_final"
 DELIVERY_QUANTITY_FIELDS = ('document', 'document_return', 'outbound', 'inbound')
 
 
+OFFICE_DRIVER_INFO_SQL = """EXISTS(SELECT 1 FROM audit_logs ai WHERE ai.entity_type='DELIVERY'
+    AND ai.entity_id=CAST(x.id AS TEXT) AND ai.action='OFFICE_DRIVER_INFO_SUBMITTED')"""
+OFFICE_DRIVER_ROUTE_SQL = """EXISTS(SELECT 1 FROM audit_logs ai WHERE ai.entity_type='DAILY_ROUTE'
+    AND ai.entity_id=CAST(dr.id AS TEXT) AND ai.action='OFFICE_DRIVER_INFO_BACKFILL')"""
+DRIVER_DONE_SQL = f"""(x.status IN ('STOP_COMPLETED','ADMIN_CLOSED')
+    OR (x.status='LATE_BRANCH_PENDING' AND NOT ({OFFICE_DRIVER_INFO_SQL})))"""
+
+
+def office_driver_info_submitted(c, delivery_id):
+    return c.execute("""SELECT 1 FROM audit_logs WHERE entity_type='DELIVERY'
+        AND entity_id=? AND action='OFFICE_DRIVER_INFO_SUBMITTED' LIMIT 1""",(str(delivery_id),)).fetchone() is not None
+
+
+def office_driver_info_rows(c, day):
+    return c.execute(f"""SELECT x.*,r.code route_code,b.code branch_code,b.name branch_name,
+        dr.driver_id original_driver_id,COALESCE(a.driver_id,dr.driver_id) owner_id,
+        d.name owner_name,dr.status route_status,dr.driver_signed_at route_driver_signed_at,
+        dr.driver_signature route_driver_signature,dr.secretary_signed_at,dr.secretary_signature
+        FROM deliveries x JOIN branches b ON b.id=x.branch_id
+        JOIN daily_routes dr ON dr.id=x.daily_route_id JOIN routes r ON r.id=dr.route_id
+        LEFT JOIN delivery_driver_assignments a ON a.delivery_id=x.id
+        LEFT JOIN drivers d ON d.id=COALESCE(a.driver_id,dr.driver_id)
+        WHERE x.service_date=? AND b.active=1 AND x.status<>'VOID' AND {OPERATING_DELIVERY_SQL}
+        ORDER BY {route_code_order()},b.stop_order,x.id""",(day,)).fetchall()
+
+
+def office_driver_info_eligible(c, row, locked):
+    if (locked or row['route_status']=='DRIVER_SIGNED' or row['route_driver_signed_at']
+        or row['route_driver_signature'] or row['secretary_signed_at'] or row['secretary_signature']
+        or row['branch_signed_at'] or row['branch_signature'] or row['correction_signature']
+        or row['corrected_at'] or row['driver_confirmed_at'] or row['owner_id'] is None):
+        return False
+    return row['status'] in ('WAITING_SECRETARY','WAITING_DRIVER') or (
+        row['status']=='WAITING_BRANCH' and row['service_date']<today() and office_driver_info_submitted(c,row['id']))
+
+
+def office_driver_info_draft(c, row):
+    event=c.execute("""SELECT action,after_json,reason FROM audit_logs WHERE entity_type='DELIVERY'
+        AND entity_id=? AND action IN ('OFFICE_DRIVER_INFO_DRAFT','OFFICE_DRIVER_INFO_SUBMITTED')
+        ORDER BY id DESC LIMIT 1""",(str(row['id']),)).fetchone()
+    if event and event['action']=='OFFICE_DRIVER_INFO_DRAFT':
+        draft=json.loads(event['after_json'])
+        if draft['row_version']==row['row_version']:
+            return draft | {'reason':event['reason']}
+    return None
+
+
+def office_driver_info_date(day):
+    try:
+        return date.fromisoformat(day).isoformat()==day and current_branch_history_date(day)
+    except (TypeError,ValueError):
+        return False
+
+
+@app.get('/api/office-driver-info')
+def get_office_driver_info(req:Request, service_date:str|None=None):
+    require_user(req,['ADMIN','SECRETARY','SECRETARIAT'])
+    day=service_date or today()
+    if not office_driver_info_date(day):
+        raise HTTPException(400,'請選擇今日或最近 12 個月內的配送日期')
+    c=db()
+    try:
+        locked=is_report_locked(c,day)
+        return {'service_date':day,'today':today(),'stops':[
+            {key:row[key] for key in ('id','route_code','branch_code','branch_name','status','row_version','owner_name')}
+            | {'quantities':delivery_quantities(row),'note':row['note_final'],
+               'eligible':office_driver_info_eligible(c,row,locked),'draft':office_driver_info_draft(c,row)}
+            for row in office_driver_info_rows(c,day)]}
+    finally:
+        c.close()
+
+
+@app.post('/api/office-driver-info/{did}')
+async def save_office_driver_info(did:int, req:Request):
+    user=require_user(req,['ADMIN','SECRETARY','SECRETARIAT'])
+    payload=await req.json()
+    if (not isinstance(payload,dict) or set(payload)-{'service_date','mode','row_version','reason','note',*DELIVERY_QUANTITY_FIELDS}
+        or payload.get('mode') not in ('draft','submit') or type(payload.get('row_version')) is not int
+        or not office_driver_info_date(payload.get('service_date'))):
+        raise HTTPException(400,'代填資料格式錯誤')
+    reason=payload.get('reason')
+    if not isinstance(reason,str) or not reason.strip():
+        raise HTTPException(400,'代填原因必填')
+    reason=reason.strip()
+    note=payload.get('note')
+    if len(reason)>500 or (note is not None and (not isinstance(note,str) or len(note)>1000)):
+        raise HTTPException(400,'請縮短代填原因或備註')
+    supplied={key:branch_document_quantity(payload[key]) for key in DELIVERY_QUANTITY_FIELDS if payload.get(key) is not None}
+    day=payload['service_date']
+    submit=payload['mode']=='submit'
+    c=db()
+    try:
+        lock_schedule_writes(c)
+        row=next((stop for stop in office_driver_info_rows(c,day) if stop['id']==did),None)
+        if not row:
+            raise HTTPException(404,'找不到可代填的配送')
+        if row['row_version']!=payload['row_version']:
+            raise HTTPException(409,'配送版本已變更，請重新載入後再存檔')
+        if not office_driver_info_eligible(c,row,is_report_locked(c,day)):
+            raise HTTPException(409,'本站目前無法代填，已簽收請使用數量更正流程')
+        before=delivery_quantities(row)
+        quantities=before | supplied
+        note=note if note is not None and note.strip() else row['note_final']
+        historical=day<today()
+        status=row['status']
+        if submit:
+            if any(quantities[key] is None for key in ('document','outbound')):
+                raise HTTPException(400,'請核實公文－總館送出及圖書－倉庫送出數量，沒有請填 0')
+            status='LATE_BRANCH_PENDING' if historical else 'WAITING_BRANCH'
+            c.execute("""UPDATE deliveries SET document_original=COALESCE(document_original,?),
+              outbound_original=COALESCE(outbound_original,?),document_final=?,document_return_final=?,
+              outbound_final=?,inbound_final=?,note_final=?,status=?,row_version=row_version+1 WHERE id=?""",
+              (quantities['document'],quantities['outbound'],*quantities.values(),note,status,did))
+            if historical:
+                audit(c,'USER',user['id'],user['role'],'OFFICE_DRIVER_INFO_BACKFILL','DAILY_ROUTE',
+                    row['daily_route_id'],after={'delivery_id':did,'service_date':day})
+        else:
+            c.execute('UPDATE deliveries SET row_version=row_version+1 WHERE id=?',(did,))
+        ownership={'original_driver_id':row['original_driver_id'],'responsible_driver_id':row['owner_id'],
+                   'service_date':day,'route_id':row['daily_route_id']}
+        audit(c,'USER',user['id'],user['role'],
+              'OFFICE_DRIVER_INFO_SUBMITTED' if submit else 'OFFICE_DRIVER_INFO_DRAFT','DELIVERY',did,
+              before=ownership | {'quantities':before,'note':row['note_final'],'status':row['status'],'row_version':row['row_version']},
+              after=ownership | {'quantities':quantities,'note':note,'status':status,'row_version':row['row_version']+1},
+              reason=reason)
+        c.commit()
+    finally:
+        c.close()
+    if submit:
+        await publish({'type':'delivery.updated','id':did})
+    return {'ok':True,'status':status,'row_version':row['row_version']+1}
+
+
 def delivery_quantities(delivery):
     return {key: delivery[f'{key}_final'] for key in DELIVERY_QUANTITY_FIELDS}
 
@@ -1448,7 +1581,7 @@ def validate_office_document_review(c, entity_type, entity_id, payload):
 
 @app.get('/api/driver/today')
 def driver_today(req:Request):
-    s=driver_auth(req); c=db(); rows=[dict(x) for x in c.execute(f'''SELECT x.*,b.name branch_name,b.code branch_code,r.code route_code, CASE WHEN dda.driver_id<>dr.driver_id THEN 1 ELSE 0 END is_support FROM deliveries x JOIN branches b ON b.id=x.branch_id JOIN daily_routes dr ON dr.id=x.daily_route_id JOIN routes r ON r.id=dr.route_id LEFT JOIN delivery_driver_assignments dda ON dda.delivery_id=x.id WHERE ((x.service_date=? AND {OPERATING_DELIVERY_SQL}) OR ({PENDING_DOCUMENT_SQL})) AND COALESCE(dda.driver_id,dr.driver_id)=? AND x.status<>'VOID' ORDER BY r.code,b.stop_order''',(today(),s['driver_id'])).fetchall()]
+    s=driver_auth(req); c=db(); rows=[dict(x) for x in c.execute(f'''SELECT x.*,b.name branch_name,b.code branch_code,r.code route_code, CASE WHEN dda.driver_id<>dr.driver_id THEN 1 ELSE 0 END is_support FROM deliveries x JOIN branches b ON b.id=x.branch_id JOIN daily_routes dr ON dr.id=x.daily_route_id JOIN routes r ON r.id=dr.route_id LEFT JOIN delivery_driver_assignments dda ON dda.delivery_id=x.id WHERE ((x.service_date=? AND {OPERATING_DELIVERY_SQL}) OR ({PENDING_DOCUMENT_SQL}) OR (x.status='WAITING_DRIVER_CONFIRM' AND {OFFICE_DRIVER_INFO_SQL})) AND COALESCE(dda.driver_id,dr.driver_id)=? AND x.status<>'VOID' ORDER BY r.code,b.stop_order''',(today(),s['driver_id'])).fetchall()]
     for row in rows:
         proposal=pending_document_correction(c,row)
         if proposal:
@@ -1576,7 +1709,7 @@ async def confirm(did:int,req:Request):
             raise HTTPException(409,'該日日報已鎖定')
         if not proposal and p.get('document_correction_id') is not None:
             raise HTTPException(409,'此數量更正已處理，請重新整理')
-        if not proposal and x['service_date']!=today():
+        if not proposal and x['service_date']!=today() and not office_driver_info_submitted(c,did):
             raise HTTPException(409,'僅可完成今日配送簽收或待確認的數量更正')
         if x['status'] not in ('WAITING_DRIVER_CONFIRM','WAITING_DRIVER_RECONFIRM'):
             raise HTTPException(409,'目前狀態不可完成本站')
@@ -1605,7 +1738,7 @@ async def confirm(did:int,req:Request):
             if signed['all_signed']:
                 c.execute(f"""UPDATE daily_routes SET status='DRIVER_SIGNED',driver_signed_at=COALESCE(driver_signed_at,?)
                     WHERE id=? AND NOT EXISTS(SELECT 1 FROM deliveries x WHERE daily_route_id=? AND {OPERATING_DELIVERY_SQL}
-                    AND status NOT IN ('STOP_COMPLETED','LATE_BRANCH_PENDING','ADMIN_CLOSED','VOID'))""",
+                    AND x.status<>'VOID' AND NOT {DRIVER_DONE_SQL})""",
                     (stamp,x['daily_route_id'],x['daily_route_id']))
         audit(c,'DRIVER',s['driver_id'],'DRIVER','CONFIRM_STOP','DELIVERY',did)
         c.commit()
@@ -1657,12 +1790,13 @@ def route_driver_signatures(c,rid):
 @app.get('/api/driver/routes/today')
 def driver_routes_today(req:Request):
     s=driver_auth(req);c=db()
-    rows=[dict(x) for x in c.execute(f"""SELECT dr.id,r.code,r.name,dr.driver_id,dr.status,dr.driver_signed_at,dr.driver_signature,dr.secretary_signature,dr.secretary_signed_at,
+    rows=[dict(x) for x in c.execute(f"""SELECT dr.id,dr.service_date,r.code,r.name,dr.driver_id,dr.status,dr.driver_signed_at,dr.driver_signature,dr.secretary_signature,dr.secretary_signed_at,
       (SELECT COUNT(*) FROM deliveries x LEFT JOIN delivery_driver_assignments a ON a.delivery_id=x.id WHERE x.daily_route_id=dr.id AND x.status<>'VOID' AND {OPERATING_DELIVERY_SQL} AND COALESCE(a.driver_id,dr.driver_id)=?) total,
-      (SELECT COUNT(*) FROM deliveries x LEFT JOIN delivery_driver_assignments a ON a.delivery_id=x.id WHERE x.daily_route_id=dr.id AND x.status IN ('STOP_COMPLETED','LATE_BRANCH_PENDING','ADMIN_CLOSED') AND COALESCE(a.driver_id,dr.driver_id)=?) completed
-      FROM daily_routes dr JOIN routes r ON r.id=dr.route_id WHERE dr.service_date=?
-      AND EXISTS(SELECT 1 FROM deliveries x LEFT JOIN delivery_driver_assignments a ON a.delivery_id=x.id WHERE x.daily_route_id=dr.id AND x.status<>'VOID' AND {OPERATING_DELIVERY_SQL} AND COALESCE(a.driver_id,dr.driver_id)=?) ORDER BY r.code""",(s['driver_id'],s['driver_id'],today(),s['driver_id'])).fetchall()]
+      (SELECT COUNT(*) FROM deliveries x LEFT JOIN delivery_driver_assignments a ON a.delivery_id=x.id WHERE x.daily_route_id=dr.id AND {DRIVER_DONE_SQL} AND COALESCE(a.driver_id,dr.driver_id)=?) completed
+      FROM daily_routes dr JOIN routes r ON r.id=dr.route_id WHERE (dr.service_date=? OR (dr.service_date<? AND dr.status<>'DRIVER_SIGNED' AND {OFFICE_DRIVER_ROUTE_SQL}))
+      AND EXISTS(SELECT 1 FROM deliveries x LEFT JOIN delivery_driver_assignments a ON a.delivery_id=x.id WHERE x.daily_route_id=dr.id AND x.status<>'VOID' AND {OPERATING_DELIVERY_SQL} AND COALESCE(a.driver_id,dr.driver_id)=?) ORDER BY r.code""",(s['driver_id'],s['driver_id'],today(),today(),s['driver_id'])).fetchall()]
     for row in rows:
+        row['historical']=row['service_date']<today()
         row['is_support']=row['driver_id']!=s['driver_id']
         row['segment_signed_at']=next((v['signed_at'] for v in route_driver_signatures(c,row['id'])['signatures'] if v['driver_id']==s['driver_id']),None)
     c.close();return rows
@@ -2188,7 +2322,8 @@ async def branch_sign(req:Request):
             raise HTTPException(404,'找不到配送資料')
 
         late=(x['status']=='LATE_BRANCH_PENDING' and not x['branch_signed_at'] and not x['branch_signature'])
-        if not late and is_report_locked(c,x['service_date']):
+        office_submission=office_driver_info_submitted(c,x['id'])
+        if (not late or office_submission) and is_report_locked(c,x['service_date']):
             raise HTTPException(409,'該日日報已鎖定')
 
         # 同一分館 session 若因行動網路重送 / 使用者重複點擊，在第一筆已成功簽名後再次送達，
@@ -2210,7 +2345,7 @@ async def branch_sign(req:Request):
         if quantities['document'] is None:
             raise HTTPException(400,'請填寫公文－總館送出實收數量（無公文請填 0）')
 
-        note=p.get('note','')
+        note=p.get('note',x['note_final'])
         signer,signature=_selected_signing_identity(c,sess,p)
         # Initial receipt fields may be filled in at first signing. Changes to
         # quantities already recorded before deferred signing require review.
@@ -2227,7 +2362,8 @@ async def branch_sign(req:Request):
                                    'signature':signature,'first_signature':True},reason=reason)
             reopen_document_office_review(c,sess,x)
         signed_at=now()
-        next_status='STOP_COMPLETED' if late and not proposed else 'WAITING_DRIVER_CONFIRM'
+        needs_driver=not late or bool(proposed) or office_submission
+        next_status='WAITING_DRIVER_CONFIRM' if needs_driver else 'STOP_COMPLETED'
         action='BRANCH_LATE_SIGN' if late else 'BRANCH_SIGN'
 
         if late:
@@ -2238,7 +2374,7 @@ async def branch_sign(req:Request):
                        status=?,driver_confirmed_at=CASE WHEN ? THEN NULL ELSE COALESCE(driver_confirmed_at,?) END,row_version=row_version+1
                    WHERE id=?""",
                 (*effective.values(),note,signer,signature,signed_at,receipt_at,
-                 next_status,bool(proposed),signed_at,x['id'])
+                 next_status,needs_driver,signed_at,x['id'])
             )
         else:
             c.execute(
@@ -2265,7 +2401,7 @@ async def branch_sign(req:Request):
         )
         c.commit()
         await publish({'type':'delivery.updated','id':x['id']})
-        return {'ok':True,'late':late,'driver_reconfirm_required':not late or bool(proposed)}
+        return {'ok':True,'late':late,'driver_reconfirm_required':needs_driver}
     except Exception:
         c.rollback()
         raise
@@ -2617,10 +2753,10 @@ def secretary_sign_status(req:Request, service_date:str|None=None, route:str|Non
     if route:
         route_sql=' AND r.code=?'
         params.append(str(route))
-    rows=[dict(x) for x in c.execute(f"""SELECT dr.id,r.code,r.name,d.name driver_name,dr.status,dr.driver_signed_at,dr.driver_signature,dr.secretary_signature,dr.secretary_signed_at,
+    rows=[dict(x) for x in c.execute(f"""SELECT dr.id,CASE WHEN {OFFICE_DRIVER_ROUTE_SQL} THEN 1 ELSE 0 END office_backfill,r.code,r.name,d.name driver_name,dr.status,dr.driver_signed_at,dr.driver_signature,dr.secretary_signature,dr.secretary_signed_at,
         (SELECT COUNT(*) FROM deliveries x WHERE x.daily_route_id=dr.id AND {PENDING_DOCUMENT_SQL}) document_corrections_pending,
         (SELECT COUNT(*) FROM deliveries x WHERE x.daily_route_id=dr.id AND x.status<>'VOID' AND {OPERATING_DELIVERY_SQL}) total,
-        (SELECT COUNT(*) FROM deliveries x WHERE x.daily_route_id=dr.id AND x.status IN ('STOP_COMPLETED','LATE_BRANCH_PENDING','ADMIN_CLOSED')) completed,
+        (SELECT COUNT(*) FROM deliveries x WHERE x.daily_route_id=dr.id AND {DRIVER_DONE_SQL}) completed,
         (SELECT COALESCE(SUM({REPORT_DOCUMENT_SQL}),0) FROM deliveries x WHERE x.daily_route_id=dr.id AND x.status<>'VOID' AND {OPERATING_DELIVERY_SQL}) document_total,
         (SELECT COALESCE(SUM(x.document_return_final),0) FROM deliveries x WHERE x.daily_route_id=dr.id AND x.status<>'VOID' AND {OPERATING_DELIVERY_SQL}) document_return_total,
         (SELECT COUNT(*) FROM deliveries x WHERE x.daily_route_id=dr.id AND x.status<>'VOID' AND {OPERATING_DELIVERY_SQL} AND x.branch_signed_at IS NOT NULL) branch_signed,
@@ -3592,17 +3728,19 @@ async def segment_sign(rid:int,req:Request):
     try:
         lock_schedule_writes(c)
         dr=c.execute('SELECT * FROM daily_routes WHERE id=?',(rid,)).fetchone()
-        if not dr or dr['service_date']!=today():raise HTTPException(404,'找不到今日路線')
+        if not dr or (dr['service_date']!=today() and not c.execute(f'''SELECT 1 FROM daily_routes dr
+            WHERE dr.id=? AND dr.service_date<? AND {OFFICE_DRIVER_ROUTE_SQL}''',(rid,today())).fetchone()):
+            raise HTTPException(404,'找不到可簽名的配送路線')
         if dr['secretary_signed_at'] or is_report_locked(c,dr['service_date']):raise HTTPException(409,'路線已簽核或日報已鎖定')
-        assigned=c.execute(f"""SELECT COUNT(*) n,SUM(CASE WHEN x.status IN ('STOP_COMPLETED','LATE_BRANCH_PENDING','ADMIN_CLOSED') THEN 1 ELSE 0 END) done FROM deliveries x LEFT JOIN delivery_driver_assignments a ON a.delivery_id=x.id WHERE x.daily_route_id=? AND x.status<>'VOID' AND {OPERATING_DELIVERY_SQL} AND COALESCE(a.driver_id,?)=?""",(rid,dr['driver_id'],s['driver_id'])).fetchone()
+        assigned=c.execute(f"""SELECT COUNT(*) n,SUM(CASE WHEN {DRIVER_DONE_SQL} THEN 1 ELSE 0 END) done FROM deliveries x LEFT JOIN delivery_driver_assignments a ON a.delivery_id=x.id WHERE x.daily_route_id=? AND x.status<>'VOID' AND {OPERATING_DELIVERY_SQL} AND COALESCE(a.driver_id,?)=?""",(rid,dr['driver_id'],s['driver_id'])).fetchone()
         if not assigned or not assigned['n'] or assigned['done']<assigned['n']:raise HTTPException(409,'您負責的站點尚未全部完成運送')
-        if c.execute('SELECT 1 FROM route_segment_signatures WHERE service_date=? AND daily_route_id=? AND driver_id=?',(today(),rid,s['driver_id'])).fetchone():raise HTTPException(409,'已簽名，不可覆蓋')
+        if c.execute('SELECT 1 FROM route_segment_signatures WHERE service_date=? AND daily_route_id=? AND driver_id=?',(dr['service_date'],rid,s['driver_id'])).fetchone():raise HTTPException(409,'已簽名，不可覆蓋')
         stamp=now()
-        c.execute('INSERT INTO route_segment_signatures(service_date,daily_route_id,driver_id,signature,signed_at) VALUES(?,?,?,?,?)',(today(),rid,s['driver_id'],sig,stamp))
+        c.execute('INSERT INTO route_segment_signatures(service_date,daily_route_id,driver_id,signature,signed_at) VALUES(?,?,?,?,?)',(dr['service_date'],rid,s['driver_id'],sig,stamp))
         audit(c,'DRIVER',s['driver_id'],'DRIVER','DRIVER_SEGMENT_SIGN','DAILY_ROUTE',rid,after={'assigned_stops':assigned['n']})
         agg=route_driver_signatures(c,rid)
         if agg['all_signed']:
-            remaining=c.execute(f"SELECT COUNT(*) n FROM deliveries x WHERE daily_route_id=? AND {OPERATING_DELIVERY_SQL} AND status NOT IN ('STOP_COMPLETED','LATE_BRANCH_PENDING','ADMIN_CLOSED','VOID')",(rid,)).fetchone()['n']
+            remaining=c.execute(f"SELECT COUNT(*) n FROM deliveries x WHERE daily_route_id=? AND {OPERATING_DELIVERY_SQL} AND x.status<>'VOID' AND NOT {DRIVER_DONE_SQL}",(rid,)).fetchone()['n']
             if remaining==0:
                 c.execute("UPDATE daily_routes SET status='DRIVER_SIGNED',driver_signed_at=? WHERE id=?",(stamp,rid))
         c.commit()

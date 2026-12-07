@@ -191,7 +191,7 @@ function matchesDriverTasks(row,code){
 function renderSelectedRoute(){
   const visible=todayDeliveries.filter(d=>matchesDriverTasks(d,d.route_code));
   const renderStops=rows=>
-    rows.map(d=>`<div class="card"><h3 class="route-task-title">${routeIdentity(d.route_code)} ${escapeText(d.branch_name)}</h3><div class="status">${statusText(d.status)}</div>${outboundEditor(d)}${d.status==='WAITING_DRIVER_CONFIRM'||d.status==='WAITING_DRIVER_RECONFIRM'?review(d):''}${d.status==='WAITING_BRANCH'?`<div class="notice" style="margin-top:10px">送出數量已儲存，等待分館簽收。若分館今日無法簽名，可先完成今日運送並改為稍後補簽。</div><button class="btn alt big" style="margin-top:8px" onclick="deferBranchSign(${d.id})">本站運送完成・分館稍後補簽</button>`:''}${d.status==='LATE_BRANCH_PENDING'?lateInboundEditor(d):''}${d.status==='WAITING_BRANCH_CORRECTION'?`<div class="notice" style="margin-top:10px">已請分館更正，等待分館重新簽名。</div>`:''}${d.status==='STOP_COMPLETED'?`<div class="ok">本站完成 ${fmtDateTime(d.driver_confirmed_at)}</div>`:''}</div>`).join('');
+    rows.map(d=>`<div class="card"><h3 class="route-task-title">${routeIdentity(d.route_code)} ${escapeText(d.branch_name)}</h3>${d.service_date?'<p class="muted">'+escapeText(d.service_date)+'</p>':''}<div class="status">${statusText(d.status)}</div>${outboundEditor(d)}${d.status==='WAITING_DRIVER_CONFIRM'||d.status==='WAITING_DRIVER_RECONFIRM'?review(d):''}${d.status==='WAITING_BRANCH'?`<div class="notice" style="margin-top:10px">送出數量已儲存，等待分館簽收。若分館今日無法簽名，可先完成今日運送並改為稍後補簽。</div><button class="btn alt big" style="margin-top:8px" onclick="deferBranchSign(${d.id})">本站運送完成・分館稍後補簽</button>`:''}${d.status==='LATE_BRANCH_PENDING'?lateInboundEditor(d):''}${d.status==='WAITING_BRANCH_CORRECTION'?`<div class="notice" style="margin-top:10px">已請分館更正，等待分館重新簽名。</div>`:''}${d.status==='STOP_COMPLETED'?`<div class="ok">本站完成 ${fmtDateTime(d.driver_confirmed_at)}</div>`:''}</div>`).join('');
   const groups=[['home','本線任務',false],['support','跨線支援',true]];
   list.innerHTML=groups.filter(([key])=>taskFilter==='all'||taskFilter===key).map(([,label,support])=>{
     const rows=visible.filter(d=>Boolean(d.is_support)===support);
@@ -246,7 +246,7 @@ async function loadRouteSigns(){
     cards.push(routeSummaryCard(sm,!!r.segment_signed_at,canSign,r));
   }
   const all=[];
-  for(const r of todayRoutes||[]){
+  for(const r of todayRoutes.filter(r=>!r.historical)){
     const sm=await dapi('/api/driver/routes/'+r.id+'/summary');
     all.push(sm);
   }
@@ -286,9 +286,9 @@ function routeSummaryCard(sm,signed,canSign,progress){
   const sign=signed?
     `<div class="ok">已完成本人區段簽名 ${progress?.segment_signed_at?fmtDateTime(progress.segment_signed_at):''}</div>`:
     canSign?
-    `<p class="notice">請核對目前已填資料；待補簽分館不影響今日路線簽名。</p><canvas id="rs${r.id}" width="650" height="190" style="width:100%;border:2px dashed #b8c0cc;border-radius:12px;touch-action:none"></canvas><button class="btn alt big" onclick="clearRouteSig(${r.id})">清除簽名</button><button class="btn big" style="margin-top:8px" onclick="signRoute(${r.id})">確認今日運送並簽署本人站點</button>`:
+    `<p class="notice">請核對本區段的配送資料後簽名。</p><canvas id="rs${r.id}" width="650" height="190" style="width:100%;border:2px dashed #b8c0cc;border-radius:12px;touch-action:none"></canvas><button class="btn alt big" onclick="clearRouteSig(${r.id})">清除簽名</button><button class="btn big" style="margin-top:8px" onclick="signRoute(${r.id})">確認運送並簽署本人站點</button>`:
     '<div class="notice">您負責的站點尚未全部完成運送。</div>';
-  return `<div class="card"><h2>${routeIdentity(r.code)} 今日路線總表</h2>${status}${warning}<div class="driver-desktop-summary" style="overflow:auto"><table><thead><tr><th>分館</th><th>公文－總館送出</th><th>公文－分館送出</th><th>圖書－倉庫送出（箱）</th><th>圖書－分館送出（箱）</th></tr></thead><tbody>${rows}${driverTotalsRow(t,'本線已填合計')}</tbody></table></div><div class="driver-mobile-summary">${sm.stops.map(x=>driverQuantityCards({document:x.document_final,document_return:x.document_return_final,outbound:x.outbound_final,inbound:x.inbound_final},x.branch_name)).join('')}${driverQuantityCards(t,'本線已填合計')}</div>${sign}</div>`;
+  return `<div class="card"><h2>${routeIdentity(r.code)} ${progress?.historical?escapeText(r.service_date)+' 歷史路線':'今日路線總表'}</h2>${status}${warning}<div class="driver-desktop-summary" style="overflow:auto"><table><thead><tr><th>分館</th><th>公文－總館送出</th><th>公文－分館送出</th><th>圖書－倉庫送出（箱）</th><th>圖書－分館送出（箱）</th></tr></thead><tbody>${rows}${driverTotalsRow(t,'本線已填合計')}</tbody></table></div><div class="driver-mobile-summary">${sm.stops.map(x=>driverQuantityCards({document:x.document_final,document_return:x.document_return_final,outbound:x.outbound_final,inbound:x.inbound_final},x.branch_name)).join('')}${driverQuantityCards(t,'本線已填合計')}</div>${sign}</div>`;
 }
 function setupRouteCanvas(id){const c=document.getElementById('rs'+id);if(!c||c.dataset.ready)return;c.dataset.ready='1';const ctx=c.getContext('2d');ctx.lineWidth=3;ctx.lineCap='round';let on=false;const pos=e=>{const r=c.getBoundingClientRect(),t=e.touches?e.touches[0]:e;return [(t.clientX-r.left)*c.width/r.width,(t.clientY-r.top)*c.height/r.height]};const st=e=>{on=true;c.dataset.dirty='1';let [x,y]=pos(e);ctx.beginPath();ctx.moveTo(x,y);e.preventDefault()};const mv=e=>{if(!on)return;let [x,y]=pos(e);ctx.lineTo(x,y);ctx.stroke();e.preventDefault()};const en=e=>{on=false};c.addEventListener('mousedown',st);c.addEventListener('mousemove',mv);window.addEventListener('mouseup',en);c.addEventListener('touchstart',st,{passive:false});c.addEventListener('touchmove',mv,{passive:false});c.addEventListener('touchend',en,{passive:false})}
 function clearRouteSig(id){const c=document.getElementById('rs'+id);c.getContext('2d').clearRect(0,0,c.width,c.height);c.dataset.dirty=''}
