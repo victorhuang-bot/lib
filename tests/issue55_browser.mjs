@@ -44,6 +44,7 @@ try {
     assert.equal(await support.count(),0);
     assert.deepEqual(errors,[]);
     let submitted;
+    const officeSubmissions=[];
     await page.route('**/*',async route=>{
       const path=new URL(route.request().url()).pathname;
       if(path==='/')return route.fulfill({contentType:'text/html',body:readFileSync(new URL('index.html',assets),'utf8')});
@@ -58,6 +59,21 @@ try {
         submitted=route.request().postDataJSON();
         return route.fulfill({json:{reassigned:1}});
       }
+      if(path==='/api/office-driver-info'){
+        const day=new URL(route.request().url()).searchParams.get('service_date')||'2026-12-07';
+        return route.fulfill({json:{service_date:day,today:'2026-12-07',stops:[
+          {id:4670,route_code:'3',branch_code:'C01',branch_name:'總館',status:'WAITING_DRIVER',
+            row_version:5,owner_name:'測試司機',quantities:{document:0,document_return:null,outbound:39,inbound:null},
+            eligible:true,note:'',draft:null},
+          {id:4671,route_code:'3',branch_code:'C01M',branch_name:'視聽室',status:'WAITING_DRIVER',
+            row_version:6,owner_name:'測試司機',quantities:{document:0,document_return:null,outbound:1,inbound:null},
+            eligible:true,note:'',draft:null}
+        ]}});
+      }
+      if(path.startsWith('/api/office-driver-info/')){
+        officeSubmissions.push(route.request().postDataJSON());
+        return route.fulfill({json:{ok:true}});
+      }
       if(path==='/api/dashboard/today')return route.fulfill({json:{routes:[],total:0,completed:0}});
       if(path.startsWith('/api/'))return route.fulfill({json:[]});
       return route.abort();
@@ -71,6 +87,28 @@ try {
     await dialog.getByRole('button',{name:'送出調度'}).click();
     await dialog.getByText('已調度 1 站。').waitFor();
     assert.deepEqual(submitted,{mode:'remaining',driver_id:2,reason:'故障',note:'',confirm_started:true,versions:{2:6}});
+    await dialog.getByRole('button',{name:'關閉'}).click();
+    page.on('dialog', prompt=>prompt.accept());
+    await page.getByRole('button',{name:'代填司機配送資訊',exact:true}).click();
+    const office=page.locator('#officeDriverInfoDialog');
+    await office.getByLabel('代填原因').fill('核實司機配送資料');
+    await office.getByLabel('圖書－倉庫送出').fill('39');
+    await office.getByRole('button',{name:'暫存代填'}).click();
+    await office.getByText('已暫存，簽收狀態未變更。').waitFor();
+    assert.equal(officeSubmissions[0].mode,'draft');
+    assert.equal('inbound' in officeSubmissions[0],false);
+    await office.getByLabel('配送日期').fill('2026-12-04');
+    await office.getByRole('button',{name:'送出並開放歷史補簽'}).waitFor();
+    await office.getByLabel('分館').selectOption('4671');
+    await office.getByLabel('代填原因').fill('歷史配送補填');
+    await office.getByLabel('圖書－分館送出').fill('0');
+    await office.getByRole('button',{name:'送出並開放歷史補簽'}).click();
+    await office.getByText('已開放分館簽收，後續由責任司機確認。').waitFor();
+    assert.equal(officeSubmissions[1].inbound,0);
+    assert.equal(officeSubmissions[1].row_version,6);
+    assert.equal(officeSubmissions[1].service_date,'2026-12-04');
+    assert.equal('signature' in officeSubmissions[1],false);
+    await page.screenshot({path:'browser-artifacts/office-'+(device==='iPhone 13'?'mobile':'desktop')+'.png'});
     console.log(device+' dispatch PASS');
     await page.close();
   }
