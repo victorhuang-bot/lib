@@ -286,7 +286,7 @@ function routeSummaryCard(sm,signed,canSign,progress){
   const sign=signed?
     `<div class="ok">已完成本人區段簽名 ${progress?.segment_signed_at?fmtDateTime(progress.segment_signed_at):''}</div>`:
     canSign?
-    `<p class="notice">請核對目前已填資料；待補簽分館不影響今日路線簽名。</p><canvas id="rs${r.id}" width="650" height="190" style="width:100%;border:2px dashed #b8c0cc;border-radius:12px;touch-action:none"></canvas><button class="btn alt big" onclick="clearRouteSig(${r.id})">清除簽名</button><button class="btn big" style="margin-top:8px" onclick="signRoute(${r.id})">確認今日運送並簽署本人站點</button>`:
+    `<p class="notice">請核對本區段的配送資料後簽名。</p><canvas id="rs${r.id}" width="650" height="190" style="width:100%;border:2px dashed #b8c0cc;border-radius:12px;touch-action:none"></canvas><button class="btn alt big" onclick="clearRouteSig(${r.id})">清除簽名</button><button class="btn big" style="margin-top:8px" onclick="signRoute(${r.id})">確認運送並簽署本人站點</button>`:
     '<div class="notice">您負責的站點尚未全部完成運送。</div>';
   return `<div class="card"><h2>${routeIdentity(r.code)} ${progress?.historical?escapeText(r.service_date)+' 歷史路線':'今日路線總表'}</h2>${status}${warning}<div class="driver-desktop-summary" style="overflow:auto"><table><thead><tr><th>分館</th><th>公文－總館送出</th><th>公文－分館送出</th><th>圖書－倉庫送出（箱）</th><th>圖書－分館送出（箱）</th></tr></thead><tbody>${rows}${driverTotalsRow(t,'本線已填合計')}</tbody></table></div><div class="driver-mobile-summary">${sm.stops.map(x=>driverQuantityCards({document:x.document_final,document_return:x.document_return_final,outbound:x.outbound_final,inbound:x.inbound_final},x.branch_name)).join('')}${driverQuantityCards(t,'本線已填合計')}</div>${sign}</div>`;
 }

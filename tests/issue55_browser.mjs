@@ -99,7 +99,7 @@ try {
     assert.equal('inbound' in officeSubmissions[0],false);
     await office.getByLabel('配送日期').fill('2026-12-04');
     await office.getByRole('button',{name:'送出並開放歷史補簽'}).waitFor();
-    await office.getByLabel('分館').selectOption('4671');
+    await office.locator('#officeDriverStop').selectOption('4671');
     await office.getByLabel('代填原因').fill('歷史配送補填');
     await office.getByLabel('圖書－分館送出').fill('0');
     await office.getByRole('button',{name:'送出並開放歷史補簽'}).click();
