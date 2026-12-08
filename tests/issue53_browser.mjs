@@ -219,6 +219,8 @@ try {
     for (const [key, value] of Object.entries(quantities)) {
       assert.equal(submissions[1][key], value + 1);
     }
+    assert.deepEqual(submissions[1].quantity_review,
+      Object.fromEntries(Object.entries(quantities).map(([key,value])=>[key,value+1])));
     assert.match(submissions[1].signature, /^data:image\/png;base64,/);
     await page.goto('https://fixture.invalid/driver');
     const confirmCorrection = page.getByRole('button', {name: '確認更正・完成本站'});
@@ -250,6 +252,33 @@ try {
     await page.getByText('已開放分館簽收，後續由責任司機確認。').waitFor();
     assert.equal(officeSubmissions[0].inbound,0);
     assert.equal('document_return' in officeSubmissions[0],false);
+    // Today's signing keeps the warehouse field readonly and submits all four values
+    // under their original keys. Distinct values make a direction or item swap visible.
+    const todayQuantities={document:2,document_return:7,outbound:23,inbound:31};
+    Object.assign(delivery,{
+      status:'WAITING_BRANCH',service_date:'2026-12-08',row_version:12,
+      document_final:2,document_return_final:null,outbound_final:23,inbound_final:null,
+      branch_signed_at:null,can_correct_document:false
+    });
+    await page.goto('https://fixture.invalid/branch');
+    await page.locator('#pin').fill('1234');
+    await page.locator('#verify button').click();
+    await page.locator('#out[readonly]').waitFor();
+    await page.locator('#docReturn').fill('7');
+    await page.locator('#inn').fill('31');
+    await review();
+    await assertItemCards(page.locator('#quantityReview'),[],true);
+    for(const [key,value] of Object.entries(todayQuantities)){
+      const unit=itemCards[key][0]==='book-box'?' 箱':'';
+      assert.equal(await page.locator(`[data-review="${key}"]`).textContent(),value+unit);
+    }
+    await screenshot('today-review');
+    await sign();
+    await page.locator('#branchSignBtn').click();
+    await page.getByText('分館簽名已送出',{exact:true}).waitFor();
+    assert.deepEqual(submissions[2].quantity_review,todayQuantities);
+    for(const [key,value] of Object.entries(todayQuantities))assert.equal(submissions[2][key],value);
+    assert.equal(submissions[2].row_version,12);
     assert.deepEqual(failures, []);
     console.log(profile + ' PASS');
     await page.close();
