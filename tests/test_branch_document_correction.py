@@ -96,6 +96,7 @@ class DocumentCorrectionCases:
         day = date.fromisoformat('2026-12-07')
         did, route, person = self.prepare_stop(day.isoformat())
         with self.connection() as c:
+            c.execute("UPDATE routes SET code='FIXTURE_UNUSED' WHERE code='4' AND id<>1")
             c.execute("UPDATE routes SET code='4' WHERE id=1")
             c.execute("UPDATE deliveries SET status='LATE_BRANCH_PENDING',document_return_final=NULL WHERE id=?", (did,))
             for index in range(1, 7):
