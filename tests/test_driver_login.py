@@ -1,6 +1,7 @@
 """Issue #63 driver identity, session and shared throttling acceptance."""
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
+import os
 import unittest
 from unittest.mock import patch
 
@@ -114,6 +115,66 @@ class DriverLoginCases:
         self.assertEqual(b.post('/api/driver/logout').status_code,200)
         self.assertEqual(b.get('/api/driver/session').status_code,401)
 
+
+    def test_admin_clears_cooldown_and_four_digit_reset_preserves_zero(self):
+        first,_=self.prepare_login()
+        source=self.browser()
+        for attempt in range(main.DRIVER_ACCOUNT_LIMIT-1):
+            self.assertEqual(self.login(source,first,'8888').status_code,401)
+        with self.connection() as c:
+            c.execute("UPDATE driver_login_limits SET expires_at=expires_at-600 WHERE scope_key='driver:1'")
+            old=c.execute("SELECT expires_at FROM driver_login_limits WHERE scope_key='driver:1'").fetchone()['expires_at']
+        self.assertEqual(self.login(self.browser('192.0.2.70'),first,'8888').status_code,401)
+        with self.connection() as c:
+            locked=c.execute("SELECT expires_at FROM driver_login_limits WHERE scope_key='driver:1'").fetchone()['expires_at']
+            self.assertGreaterEqual(locked-old,600)
+        endpoint='/api/drivers/1/login/unlock'
+        self.assertIn(self.client.post(endpoint).status_code,(401,403))
+        self.assertEqual(self.login(source,first,'0421').status_code,401)
+        self.assertTrue(self.client.post(endpoint,headers=self.admin).json()['cleared'])
+        self.assertEqual(self.login(source,first,'0421').status_code,200)
+        for pin,weak in (('0000',True),('0739',False)):
+            result=self.client.post('/api/drivers/1/pin',headers=self.admin,json={'pin':pin})
+            self.assertEqual(result.status_code,200,result.text)
+            self.assertEqual(result.json()['weak_pin'],weak)
+            self.assertEqual(source.get('/api/driver/session').status_code,401)
+            self.assertEqual(self.login(source,first,pin).status_code,200)
+
+    def test_revoked_qr_and_legacy_device_session_and_moving_cookie(self):
+        first,_=self.prepare_login()
+        old_bearer={'Authorization':'Bearer synthetic-legacy-session'}
+        with self.connection() as c:
+            device=c.execute("SELECT id FROM driver_devices WHERE driver_id=1").fetchone()['id']
+            c.execute('INSERT INTO driver_sessions(token_hash,driver_id,device_id,expires_at) VALUES(?,1,?,?)',
+                      (main.thash('synthetic-legacy-session'),device,main.future_iso(hours=1)))
+        self.assertEqual(self.client.get('/api/driver/session',headers=old_bearer).status_code,200)
+        response=self.client.post(f'/api/driver-devices/{device}/revoke',headers=self.admin)
+        self.assertEqual(response.status_code,200)
+        self.assertEqual(self.client.get('/api/driver/session',headers=old_bearer).status_code,401)
+        with self.connection() as c:
+            c.execute('UPDATE driver_activation_tokens SET revoked_at=? WHERE driver_id=1',(main.now(),))
+        self.assertEqual(self.client.get('/activate-driver/synthetic-old-driver-qr').status_code,404)
+        self.assertEqual(self.client.post('/api/driver-activation/synthetic-old-driver-qr',json={'pin':'0421'}).status_code,401)
+        first_browser=self.browser('192.0.2.81')
+        self.assertEqual(self.login(first_browser,first,'0421').status_code,200)
+        second_browser=self.browser('192.0.2.82')
+        second_browser.cookies.update(first_browser.cookies)
+        self.assertEqual(second_browser.get('/api/driver/session',headers={'User-Agent':'Different browser'}).status_code,200)
+
+    def test_render_defaults_to_conservative_bucket_for_both_hostnames(self):
+        first,_=self.prepare_login()
+        with patch.dict(os.environ,{'RENDER':'true','DRIVER_RENDER_TRUST_CF_IP':'0'}), \
+                patch.object(main,'DRIVER_SHARED_SOURCE_LIMIT',2):
+            for host in ('lib.moving-match.com','library-logistics-singapore.onrender.com'):
+                response=self.client.post('https://'+host+'/api/driver/unlock',
+                    json={'login_id':first,'pin':'9999'},headers={'CF-Connecting-IP':'192.0.2.100','X-Forwarded-For':'192.0.2.101'})
+                self.assertEqual(response.status_code,401)
+            blocked=self.client.post('https://lib.moving-match.com/api/driver/unlock',
+                json={'login_id':first,'pin':'0421'},headers={'CF-Connecting-IP':'192.0.2.102','X-Forwarded-For':'192.0.2.103'})
+            self.assertEqual(blocked.status_code,429)
+        with self.connection() as c:
+            keys=[row['scope_key'] for row in c.execute("SELECT scope_key FROM driver_login_limits WHERE scope_key LIKE 'source:%'").fetchall()]
+        self.assertEqual(keys,['source:shared-ingress'])
 
     def test_pin_sessions_preserve_cross_line_assignment_isolation(self):
         first,second=self.prepare_login()

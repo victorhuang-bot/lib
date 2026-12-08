@@ -519,12 +519,27 @@ async function assignDriver(id,did,code,sel){
 }
 let driverRows=[];
 async function loadDrivers(){const box=document.querySelector('#driverList');try{driverRows=await api('/api/drivers');driversCache=driverRows;renderDrivers()}catch(e){box.innerHTML=`<div class="error">司機資料載入失敗：${e.message}</div>`}}
-function renderDrivers(){const box=document.querySelector('#driverList'),key=(document.querySelector('#driverSearch')?.value||'').trim().toLowerCase(),x=driverRows.filter(d=>!key||d.name.toLowerCase().includes(key)),sum=document.querySelector('#driverSummary');if(sum)sum.textContent=`啟用 ${driverRows.filter(d=>d.active).length}｜停用 ${driverRows.filter(d=>!d.active).length}`;box.innerHTML='<table><tr><th>司機</th><th>狀態</th><th>PIN</th><th>專屬登入</th><th>管理</th></tr>'+x.map(d=>`<tr class="${d.active?'':'tagoff'}"><td><b>${d.name}</b></td><td>${d.active?'啟用':'停用'}</td><td>${d.pin_set?'已設定':'未設定'}</td><td>${me.role==='ADMIN'?`<button class="btn small" onclick="act(${d.id})">固定網址與 QR</button> <button class="btn alt small" onclick="devices(${d.id},${JSON.stringify(d.name).replace(/"/g,'&quot;')})">舊裝置紀錄</button>`:'—'}</td><td>${me.role==='ADMIN'?`<div class="row"><button class="btn alt small" onclick="openDriverForm(${d.id})">修改</button><button class="btn alt small" onclick="resetDriverPin(${d.id})">重設 PIN</button><button class="btn alt small" onclick="revokeDriverSessions(${d.id})">撤銷登入</button><button class="btn ${d.active?'danger':'alt'} small" onclick="toggleDriver(${d.id},${d.active})">${d.active?'停用':'啟用'}</button><button class="btn danger small" onclick="deleteDriver(${d.id},${JSON.stringify(d.name).replace(/"/g,'&quot;')})">刪除</button></div>`:'查看'}</td></tr>`).join('')+'</table>'}
+function renderDrivers(){const box=document.querySelector('#driverList'),key=(document.querySelector('#driverSearch')?.value||'').trim().toLowerCase(),x=driverRows.filter(d=>!key||d.name.toLowerCase().includes(key)),sum=document.querySelector('#driverSummary');if(sum)sum.textContent=`啟用 ${driverRows.filter(d=>d.active).length}｜停用 ${driverRows.filter(d=>!d.active).length}`;box.innerHTML='<table><tr><th>司機</th><th>狀態</th><th>PIN</th><th>專屬登入</th><th>管理</th></tr>'+x.map(d=>`<tr class="${d.active?'':'tagoff'}"><td><b>${d.name}</b></td><td>${d.active?'啟用':'停用'}</td><td>${d.pin_set?'已設定':'未設定'}</td><td>${me.role==='ADMIN'?`<button class="btn small" onclick="act(${d.id})">固定網址與 QR</button> <button class="btn alt small" onclick="devices(${d.id},${JSON.stringify(d.name).replace(/"/g,'&quot;')})">舊裝置紀錄</button>`:'—'}</td><td>${me.role==='ADMIN'?`<div class="row"><button class="btn alt small" onclick="openDriverForm(${d.id})">修改</button><button class="btn alt small" onclick="resetDriverPin(${d.id})">重設 PIN</button><button class="btn alt small" onclick="revokeDriverSessions(${d.id})">撤銷登入</button><button class="btn alt small" onclick="clearDriverCooldown(${d.id})">解除登入冷卻</button><button class="btn ${d.active?'danger':'alt'} small" onclick="toggleDriver(${d.id},${d.active})">${d.active?'停用':'啟用'}</button><button class="btn danger small" onclick="deleteDriver(${d.id},${JSON.stringify(d.name).replace(/"/g,'&quot;')})">刪除</button></div>`:'查看'}</td></tr>`).join('')+'</table>'}
 function openDriverForm(id=null){if(me.role!=='ADMIN')return;const d=id?driverRows.find(x=>x.id===id):null;document.querySelector('#modalHost').innerHTML=`<div class="modal"><div class="modalbox"><h2>${id?'修改司機':'新增司機'}</h2><label>司機姓名 *<input id="driverNameEdit" value="${d?.name||''}" style="width:100%"></label><div class="toolbar"><button class="btn" onclick="saveDriver(${id||'null'})">儲存</button><button class="btn alt" onclick="closeModal()">取消</button></div></div></div>`}
 async function saveDriver(id){try{const name=document.querySelector('#driverNameEdit').value.trim();if(!name)throw new Error('司機姓名必填');await api(id?'/api/drivers/'+id:'/api/drivers',{method:id?'PATCH':'POST',body:JSON.stringify({name})});closeModal();await loadDrivers();alert(id?'司機資料已更新':'司機已新增')}catch(e){alert(e.message)}}
 async function toggleDriver(id,a){if(!confirm(a?'確定停用此司機？':'重新啟用此司機？'))return;try{await api('/api/drivers/'+id,{method:'PATCH',body:JSON.stringify({active:a?0:1})});await loadDrivers()}catch(e){alert(e.message)}}
 async function deleteDriver(id,name){if(!confirm(`永久刪除「${name}」？\n已有配送或裝置歷史的司機系統會拒絕刪除，請改用停用。`))return;try{await api('/api/drivers/'+id,{method:'DELETE'});await loadDrivers();alert('已刪除')}catch(e){alert(e.message)}}
-async function resetDriverPin(id){let pin=prompt('新的司機 PIN（6 至 12 位數字）。儲存後此司機的所有登入將失效。');if(pin)try{await api('/api/drivers/'+id+'/pin',{method:'POST',body:JSON.stringify({pin})});alert('已重設');await loadDrivers()}catch(e){alert(e.message)}}
+async function resetDriverPin(id){
+  const pin=prompt('新司機 PIN 可輸入 4 至 12 位數字，保留開頭的 0。請避免連號、重複數字或常見 PIN。儲存後此司機的所有登入將失效。');
+  if(!pin)return;
+  try{
+    const result=await api('/api/drivers/'+id+'/pin',{method:'POST',body:JSON.stringify({pin})});
+    alert(result.weak_pin?'PIN 已重設。此 PIN 容易被猜測，請改用個別隨機 PIN。':'PIN 已重設');
+    await loadDrivers();
+  }catch(e){alert(e.message)}
+}
+async function clearDriverCooldown(id){
+  if(!confirm('確認已核對司機身分，解除此帳號的登入冷卻？'))return;
+  try{
+    const result=await api('/api/drivers/'+id+'/login/unlock',{method:'POST'});
+    alert(result.cleared?'已解除帳號登入冷卻。':'此帳號沒有登入冷卻紀錄。');
+  }catch(e){alert(e.message)}
+}
 async function act(id){
   try{
     const data=await api('/api/drivers/'+id+'/login-link');

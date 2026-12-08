@@ -1365,6 +1365,8 @@ DRIVER_LOGIN_WINDOW=900
 DRIVER_LOGIN_ERROR='無法登入，請核對專屬網址與 PIN，或稍後再試。'
 DRIVER_ACCOUNT_LIMIT=5
 DRIVER_SOURCE_LIMIT=30
+DRIVER_SHARED_SOURCE_LIMIT=120
+COMMON_DRIVER_PINS={'0000','1111','1234','2345','4321','9876','1212','1230','2580','1122','1000','2000','2001','2020','2024','2025','2026'}
 DUMMY_DRIVER_PIN_HASH=hash_secret('unconfigured')
 
 
@@ -1376,9 +1378,11 @@ def lock_driver_login(c, key):
 
 
 def driver_source_key(req):
-    # Render/Cloudflare overwrites this single-address header. Uvicorn's wildcard
-    # proxy setting can otherwise accept the caller's leftmost X-Forwarded-For.
-    if os.getenv('RENDER_SERVICE_ID') or os.getenv('RENDER','').lower()=='true':
+    # Uvicorn's wildcard proxy setting can accept the caller's leftmost XFF.
+    # Keep a shared bucket on Render until both public ingress paths are verified.
+    if os.getenv('RENDER_SERVICE_ID') or os.getenv('RENDER','').strip().lower()=='true':
+        if os.getenv('DRIVER_RENDER_TRUST_CF_IP')!='1':
+            return 'source:shared-ingress'
         addresses=req.headers.getlist('cf-connecting-ip')
         host=addresses[0] if len(addresses)==1 else ''
     else:
@@ -1387,7 +1391,7 @@ def driver_source_key(req):
         addr=ip_address(host)
         host=str(getattr(addr,'ipv4_mapped',None) or addr)
     except ValueError:
-        host='unknown'
+        return 'source:shared-ingress'
     return 'source:'+thash(host)
 
 
@@ -1431,7 +1435,8 @@ def authenticate_driver_login(public_id,pin,source_key,legacy_token):
         lock_driver_login(c,source_key)
         stamp=int(datetime.now(timezone.utc).timestamp())
         source_attempts,source_expiry=login_limit(c,source_key,stamp)
-        if source_attempts>=DRIVER_SOURCE_LIMIT:
+        source_limit=DRIVER_SHARED_SOURCE_LIMIT if source_key=='source:shared-ingress' else DRIVER_SOURCE_LIMIT
+        if source_attempts>=source_limit:
             raise HTTPException(429,DRIVER_LOGIN_ERROR)
         save_login_limit(c,source_key,source_attempts+1,source_expiry)
         driver_id=None
@@ -1453,7 +1458,8 @@ def authenticate_driver_login(public_id,pin,source_key,legacy_token):
         verified=verify_driver_pin(pin if valid_pin else '',driver['pin_hash'] if driver and driver['active'] else None)
         if not (valid_pin and verified):
             if key:
-                save_login_limit(c,key,failures+1,expiry)
+                next_expiry=stamp+DRIVER_LOGIN_WINDOW if failures+1==DRIVER_ACCOUNT_LIMIT else expiry
+                save_login_limit(c,key,failures+1,next_expiry)
             audit(c,'DRIVER' if key else 'ANONYMOUS',driver_id,'DRIVER',
                   'DRIVER_LOGIN_COOLDOWN' if key and failures+1>=DRIVER_ACCOUNT_LIMIT else 'DRIVER_LOGIN_FAILED',
                   'DRIVER',driver_id if key else '',after={'source':source_key})
@@ -3314,16 +3320,19 @@ async def delete_driver(req:Request,did:int):
         UNION ALL SELECT 1 FROM delivery_driver_assignments WHERE driver_id=?
         UNION ALL SELECT 1 FROM route_segment_signatures WHERE driver_id=? LIMIT 1''',
         (did,did,did,did,did)).fetchone()
-    devices=c.execute('SELECT 1 FROM driver_devices WHERE driver_id=? LIMIT 1',(did,)).fetchone()
-    if used or devices: c.close(); raise HTTPException(409,'此司機已有配送或裝置歷史，為保留紀錄不可永久刪除；請改用「停用」')
+    login_history=c.execute('''SELECT 1 FROM driver_devices WHERE driver_id=?
+        UNION ALL SELECT 1 FROM driver_activation_tokens WHERE driver_id=?
+        UNION ALL SELECT 1 FROM driver_login_links WHERE driver_id=?
+        UNION ALL SELECT 1 FROM driver_sessions WHERE driver_id=? LIMIT 1''',(did,did,did,did)).fetchone()
+    if used or login_history: c.close(); raise HTTPException(409,'此司機已有配送或登入紀錄，請改用「停用」')
     c.execute('DELETE FROM drivers WHERE id=?',(did,)); audit(c,'USER',u['id'],u['role'],'DELETE_DRIVER','DRIVER',did,after={'name':d['name']}); c.commit(); c.close(); return {'ok':True}
 @app.post('/api/drivers/{did}/pin')
 async def reset_driver_pin(req:Request,did:int):
     u=require_user(req,['ADMIN'])
     p=await req.json()
     pin=p.get('pin','')
-    if not isinstance(pin,str) or not re.fullmatch(r'[0-9]{6,12}',pin):
-        raise HTTPException(400,'新 PIN 需為 6 至 12 位數字')
+    if not isinstance(pin,str) or not re.fullmatch(r'[0-9]{4,12}',pin):
+        raise HTTPException(400,'新 PIN 需為 4 至 12 位數字')
     encoded=await run_in_threadpool(hash_driver_pin,pin)
     c=db()
     try:
@@ -3336,7 +3345,26 @@ async def reset_driver_pin(req:Request,did:int):
         c.commit()
     finally:
         c.close()
-    return {'ok':True}
+    weak=len(set(pin))==1 or pin in COMMON_DRIVER_PINS
+    return {'ok':True,'weak_pin':weak}
+
+
+@app.post('/api/drivers/{did}/login/unlock')
+def unlock_driver_account(req:Request,did:int):
+    user=require_user(req,['ADMIN'])
+    c=db()
+    try:
+        key='driver:'+str(did)
+        lock_driver_login(c,key)
+        if not c.execute('SELECT 1 FROM drivers WHERE id=?',(did,)).fetchone():
+            raise HTTPException(404,'找不到司機')
+        cleared=c.execute('DELETE FROM driver_login_limits WHERE scope_key=?',(key,)).rowcount
+        audit(c,'USER',user['id'],user['role'],'CLEAR_DRIVER_LOGIN_COOLDOWN','DRIVER',did,
+              after={'cleared':bool(cleared)})
+        c.commit()
+    finally:
+        c.close()
+    return {'ok':True,'cleared':bool(cleared)}
 
 
 @app.post('/api/drivers/{did}/sessions/revoke')
