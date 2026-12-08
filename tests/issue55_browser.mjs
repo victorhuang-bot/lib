@@ -115,3 +115,5 @@ try {
 } finally {
   await browser.close();
 }
+
+await import("./issue65_browser.mjs");
