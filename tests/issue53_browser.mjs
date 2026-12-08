@@ -12,7 +12,7 @@ const itemCards = {
   inbound: ['book-box','圖書箱','rgb(22, 115, 74)','只填箱數，不是公文數量或書本冊數','沒有圖書箱，填0','sent']
 };
 
-async function assertItemCards(root, editableKeys=[], comparison=false) {
+async function assertItemCards(root, editableKeys=[], comparison=false, compact=false) {
   assert.equal(await root.locator('.quantity-card').count(),4);
   for (const [key,[kind,title,color,prompt,zero,direction]] of Object.entries(itemCards)) {
     const card=root.locator(`[data-quantity-key="${key}"]`);
@@ -27,7 +27,8 @@ async function assertItemCards(root, editableKeys=[], comparison=false) {
     }
     if (editableKeys.includes(key)) {
       assert.equal(await card.getByRole('spinbutton').getAttribute('name'),key);
-      await card.getByText(prompt,{exact:false}).waitFor();
+      if(compact)assert.equal(await card.getByText(prompt,{exact:false}).count(),0);
+      else await card.getByText(prompt,{exact:false}).waitFor();
       assert.equal((await card.locator('.quantity-zero').textContent()).trim(),zero);
     } else {
       assert.equal(await card.locator('.quantity-zero').count(),0);
@@ -237,7 +238,7 @@ try {
     driverEditing=true;
     await page.goto('https://fixture.invalid/driver');
     await page.locator('#o1').waitFor();
-    await assertItemCards(page.locator('#list .delivery-quantities'),['outbound']);
+    await assertItemCards(page.locator('#list .delivery-quantities'),['outbound'],false,true);
     await page.locator('[data-zero-for="o1"]').click();
     await Promise.all([
       page.waitForResponse(response=>response.url().endsWith('/api/driver/today')),

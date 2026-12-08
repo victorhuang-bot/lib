@@ -80,6 +80,18 @@ function quantityFieldMarkup(key, id, value, current, source, readOnly=false) {
   </div>`);
 }
 
+function driverQuantityFieldMarkup(key,id,value) {
+  const {label,kind,unit}=deliveryQuantityFields[key];
+  const {zero}=deliveryQuantityItems[kind];
+  return quantityCardMarkup(key,`<div class="driver-quantity-field">
+    <label for="${id}">${label}${unit?'（箱）':''}</label>
+    <input id="${id}" name="${key}" type="number" min="0" max="2147483647" step="1"
+      inputmode="numeric" value="${value??''}" placeholder="未填">
+    <button type="button" class="btn alt quantity-zero" data-zero-for="${id}"
+      aria-label="${label}，${zero}">${zero}</button>
+  </div>`);
+}
+
 function bindQuantityZeros(root) {
   for(const button of root.querySelectorAll('[data-zero-for]')){
     button.addEventListener('click',()=>{
