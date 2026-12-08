@@ -92,7 +92,7 @@ try {
     await page.getByRole('button',{name:'代填司機配送資訊',exact:true}).click();
     const office=page.locator('#officeDriverInfoDialog');
     await office.getByLabel('代填原因').fill('核實司機配送資料');
-    await office.getByLabel('圖書－倉庫送出').fill('39');
+    await office.getByRole('spinbutton',{name:'圖書－倉庫送出',exact:true}).fill('39');
     await office.getByRole('button',{name:'暫存代填'}).click();
     await office.getByText('已暫存，簽收狀態未變更。').waitFor();
     assert.equal(officeSubmissions[0].mode,'draft');
@@ -101,7 +101,7 @@ try {
     await office.getByRole('button',{name:'送出並開放歷史補簽'}).waitFor();
     await office.locator('#officeDriverStop').selectOption('4671');
     await office.getByLabel('代填原因').fill('歷史配送補填');
-    await office.getByLabel('圖書－分館送出').fill('0');
+    await office.getByRole('spinbutton',{name:'圖書－分館送出',exact:true}).fill('0');
     await office.getByRole('button',{name:'送出並開放歷史補簽'}).click();
     await office.getByText('已開放分館簽收，後續由責任司機確認。').waitFor();
     assert.equal(officeSubmissions[1].inbound,0);
