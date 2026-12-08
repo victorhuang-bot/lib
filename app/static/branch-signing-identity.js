@@ -30,7 +30,7 @@ function branchSignatureHasInk(canvas) {
   return false;
 }
 function updateBranchSigningReady() {
-  const person = selectedBranchSigningPerson();
+  const person = confirmedBranchQuantities && selectedBranchSigningPerson();
   const canvas = document.querySelector('#sig');
   if(canvas)canvas.style.pointerEvents=person?'auto':'none';
   const button = document.getElementById('branchSignBtn') || document.getElementById('branchCorrectBtn');

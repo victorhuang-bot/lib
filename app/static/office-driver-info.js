@@ -17,15 +17,14 @@ async function openOfficeDriverInfo() {
     const row=data?.stops.find(item=>String(item.id)===stop.value);
     fields.replaceChildren();
     if(!row){fields.textContent='此日期與路線沒有配送紀錄。';return}
-    const labels={document:'公文－總館送出',document_return:'公文－分館送出',
-      outbound:'圖書－倉庫送出',inbound:'圖書－分館送出'};
     const editable=row.eligible;
     fields.innerHTML=`<p>${routeIdentity(row.route_code)} ${routeText(statusText(row.status))}｜責任司機：${routeText(row.owner_name||'未指派')}</p>
       <form><fieldset ${editable?'':'disabled'}><legend>配送數量</legend>
-      <div class="formgrid">${Object.entries(labels).map(([key,label])=>`
-        <label>${label}（目前：${row.quantities[key]??'未填'}）
-        <input type="number" min="0" max="2147483647" step="1" inputmode="numeric"
-          name="${key}" value="${row.draft?.quantities[key]??''}"></label>`).join('')}</div>
+      ${quantityGroupsMarkup(key=>{
+        const value=row.draft?.quantities[key];
+        return quantityFieldMarkup(key,'office-qty-'+key,value,row.quantities[key],
+          value!=null?'管理者暫存':row.quantity_sources?.[key],!editable);
+      })}
       </fieldset>
       <p class="muted">數量留白沿用現值，沒有請填 0。</p>
       <label>備註<textarea name="note" maxlength="1000" ${editable?'':'disabled'}>${routeText(row.draft?.note??row.note??'')}</textarea></label>
@@ -33,17 +32,19 @@ async function openOfficeDriverInfo() {
       <div class="toolbar"><button class="btn alt" type="submit" value="draft">暫存代填</button>
       <button class="btn" type="submit" value="submit">${data.service_date===data.today?'送出並開放簽收':'送出並開放歷史補簽'}</button></div>`:
       '<p>本站目前不可代填。已簽收的數量請由分館走更正流程。</p>'}</form>`;
+    bindQuantityZeros(fields);
     fields.querySelector('form').onsubmit=async event=>{
       event.preventDefault();
       const form=event.currentTarget,mode=event.submitter.value;
       const payload={mode,service_date:data.service_date,row_version:row.row_version,
         reason:form.elements.reason.value,note:form.elements.note.value};
-      for(const key of Object.keys(labels)){
+      for(const key of Object.keys(deliveryQuantityFields)){
         const input=form.elements[key];
         if(input.value!=='')payload[key]=input.valueAsNumber;
       }
       if(mode==='submit'){
-        const quantities=Object.entries(labels).map(([key,label])=>label+'：'+(payload[key]??row.quantities[key]??'未填'));
+        const quantities=deliveryQuantityGroups.flatMap(group=>group.fields.map(key=>
+          group.direction+'｜'+deliveryQuantityFields[key].label+'：'+quantityDisplay(key,payload[key]??row.quantities[key])));
         if(!confirm([data.service_date+'｜'+row.branch_name,...quantities,'確認送出配送資訊？'].join('\n')))return;
       }
       day.disabled=route.disabled=stop.disabled=true;

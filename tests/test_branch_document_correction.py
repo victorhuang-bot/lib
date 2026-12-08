@@ -91,6 +91,56 @@ class DocumentCorrectionCases:
         self.assertEqual(row['公文送出'], document)
         self.assertEqual(row['分館簽收狀態']=='數量更正待確認', bool(pending))
 
+    def test_issue61_line_four_december_7_quantity_review(self):
+        # Anonymized fixture of the direction/unit mix-up. All counts are synthetic.
+        day = date.fromisoformat('2026-12-07')
+        did, route, person = self.prepare_stop(day.isoformat())
+        with self.connection() as c:
+            c.execute("UPDATE routes SET code='FIXTURE_UNUSED' WHERE code='4' AND id<>1")
+            c.execute("UPDATE routes SET code='4' WHERE id=1")
+            c.execute("UPDATE deliveries SET status='LATE_BRANCH_PENDING',document_return_final=NULL WHERE id=?", (did,))
+            for index in range(1, 7):
+                previous = (day - timedelta(days=index)).isoformat()
+                c.execute("INSERT INTO daily_routes(service_date,route_id,driver_id) VALUES(?,1,1)", (previous,))
+                daily_route = c.execute("SELECT id FROM daily_routes WHERE service_date=? AND route_id=1",
+                                        (previous,)).fetchone()['id']
+                for branch, document in ((1, 4+index%2), (2, 150)):
+                    c.execute("""INSERT INTO deliveries(service_date,daily_route_id,branch_id,status,
+                        document_final,outbound_final,inbound_final,branch_signed_at,driver_confirmed_at)
+                        VALUES(?,?,?,'STOP_COMPLETED',?,30,0,?,?)""",
+                        (previous,daily_route,branch,document,previous,previous))
+            main.audit(c,'USER',1,'ADMIN','PREFILL_DOCUMENT','DELIVERY',did,after={'qty':5})
+            main.audit(c,'DRIVER',1,'DRIVER','SET_OR_EDIT_OUTBOUND','DELIVERY',did,after={'qty':33})
+        out = self.ok(self.client.get('/api/branch-session/today', headers=self.headers))
+        self.assertEqual(out['route_code'], '4')
+        self.assertEqual(out['quantity_history'], {'document': {'min':4,'max':5},
+            'outbound': {'min':30,'max':30}, 'inbound': {'min':0,'max':0}})
+        self.assertEqual(out['quantity_sources']['document'], '總館預填')
+        self.assertEqual(out['quantity_sources']['outbound'], '司機填寫')
+        self.assertNotIn('document_return', out['quantity_sources'])
+
+        sign = '/api/branch-session/sign'
+        quantities = {'document':150,'document_return':None,'outbound':33,'inbound':0}
+        payload = self.payload(did, person, document=150, quantity_review=quantities)
+        del payload['document_return']
+        payload['inbound'] = 0
+        before = self.row(did)
+        mismatch = payload | {'quantity_review': quantities | {'document_return':0}}
+        self.assertEqual(self.post(sign, mismatch).status_code, 409)
+        self.assertEqual(self.row(did), before)
+        with self.connection() as c:
+            c.execute('UPDATE deliveries SET row_version=row_version+1 WHERE id=?', (did,))
+        self.assertEqual(self.post(sign, payload).status_code, 409)
+        self.assertEqual(self.row(did)['document_final'], 5)
+        payload['row_version'] = self.row(did)['row_version']
+        self.ok(self.post(sign, payload))
+        proposal = self.driver_proposal(did)
+        self.assertEqual((proposal['document'],proposal['inbound']), (150,0))
+        self.assertEqual(self.row(did)['document_final'], 5)
+        self.ok(self.confirm(did,proposal['id']))
+        confirmed = self.row(did)
+        self.assertEqual(main.delivery_quantities(confirmed), quantities)
+
     def test_document_5_to_4_to_3_and_office_resigning(self):
         did, route, person = self.prepare_stop()
         sign = '/api/branch-session/sign'
