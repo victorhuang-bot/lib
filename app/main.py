@@ -1,6 +1,8 @@
 from fastapi import FastAPI, Request, Response, HTTPException, Form
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse, FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
+from ipaddress import ip_address
 from pathlib import Path
 import base64
 import logging
@@ -1073,10 +1075,57 @@ def branch_page(token:str):
     page=page.replace('__BRANCH_TOKEN__',escape(token,quote=True),1)
     page=page.replace('__BRANCH_NAME__',escape(b['name'],quote=True),1)
     return HTMLResponse(page,headers={'Cache-Control':'no-store'})
-@app.get('/activate-driver/{token}', response_class=HTMLResponse)
-def driver_activate_page(token:str): return (STATIC/'activate.html').read_text(encoding='utf-8').replace('__ACTIVATION_TOKEN__',token)
+DRIVER_PAGE_HEADERS = {'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer'}
+DRIVER_PUBLIC_ID_PATTERN = r'[A-Za-z0-9_-]{24}'
+
+
+def legacy_driver_link(c, token):
+    return c.execute("""SELECT d.id,d.name FROM driver_activation_tokens t
+        JOIN drivers d ON d.id=t.driver_id WHERE t.token_hash=? AND t.revoked_at IS NULL AND d.active=1""",
+        (thash(token),)).fetchone() if re.fullmatch(r'[A-Za-z0-9_-]{1,128}',token) else None
+
+
+def driver_public_id(c, driver_id):
+    c.execute("""INSERT INTO driver_login_links(driver_id,public_id) VALUES(?,?)
+        ON CONFLICT(driver_id) DO NOTHING""",(driver_id,secrets.token_urlsafe(18)))
+    return c.execute('SELECT public_id FROM driver_login_links WHERE driver_id=?',(driver_id,)).fetchone()['public_id']
+
+
+@app.get('/activate-driver/{token}')
+def driver_activate_page(token:str):
+    c=db()
+    try:
+        driver=legacy_driver_link(c,token)
+        if not driver:
+            raise HTTPException(404,'請向管理員確認司機登入網址')
+        public_id=driver_public_id(c,driver['id'])
+        c.commit()
+    finally:
+        c.close()
+    return RedirectResponse('/driver/'+public_id,status_code=303,headers=DRIVER_PAGE_HEADERS)
+
+
 @app.get('/driver', response_class=HTMLResponse)
-def driver_page(): return (STATIC/'driver.html').read_text(encoding='utf-8')
+def driver_page():
+    return HTMLResponse((STATIC/'driver.html').read_text(encoding='utf-8'),headers=DRIVER_PAGE_HEADERS)
+
+
+@app.get('/driver/{public_id}', response_class=HTMLResponse)
+def driver_login_page(public_id:str):
+    from html import escape
+    driver=None
+    if re.fullmatch(DRIVER_PUBLIC_ID_PATTERN,public_id):
+        c=db()
+        try:
+            driver=c.execute("""SELECT d.id,d.name FROM driver_login_links l JOIN drivers d ON d.id=l.driver_id
+                WHERE l.public_id=? AND d.active=1""",(public_id,)).fetchone()
+        finally:
+            c.close()
+    page=(STATIC/'driver.html').read_text(encoding='utf-8')
+    return HTMLResponse(page.replace('__DRIVER_LOGIN_ID__',public_id if driver else '',1)
+        .replace('__DRIVER_NAME__',escape(driver['name'],quote=True) if driver else '',1),headers=DRIVER_PAGE_HEADERS)
+
+
 @app.get('/reset-password', response_class=HTMLResponse)
 def reset_page(): return (STATIC/'reset.html').read_text(encoding='utf-8')
 
@@ -1278,68 +1327,221 @@ def generic_qr(req:Request, data:str):
 @app.get('/api/drivers')
 def drivers(req:Request):
     require_user(req,['ADMIN','SECRETARY']);c=db();rows=[dict(x) for x in c.execute("SELECT id,name,active,CASE WHEN pin_hash IS NULL THEN 0 ELSE 1 END pin_set FROM drivers ORDER BY active DESC,id").fetchall()];c.close();return rows
+@app.get('/api/drivers/{did}/login-link')
 @app.post('/api/drivers/{did}/activation')
-async def activation(req:Request,did:int):
-    u=require_user(req,['ADMIN'])
+def driver_login_link(req:Request,did:int):
+    require_user(req,['ADMIN'])
     c=db()
     try:
-        driver=c.execute('SELECT id,active FROM drivers WHERE id=?',(did,)).fetchone()
-        if not driver or not driver['active']:
-            raise HTTPException(404,'找不到啟用中的司機')
-        # Explicit regeneration revokes prior links; normal use never consumes a link.
-        raw=secrets.token_urlsafe(32)
-        c.execute('UPDATE driver_activation_tokens SET revoked_at=? WHERE driver_id=? AND revoked_at IS NULL',(now(),did))
-        c.execute('INSERT INTO driver_activation_tokens(driver_id,token_hash,created_at,expires_at,created_by) VALUES(?,?,?,?,?)',(did,thash(raw),now(),future_iso(hours=24*365*30),u['id']))
-        audit(c,'USER',u['id'],u['role'],'REGENERATE_DRIVER_QR','DRIVER',did)
+        if not c.execute('SELECT id FROM drivers WHERE id=?',(did,)).fetchone():
+            raise HTTPException(404,'找不到司機')
+        public_id=driver_public_id(c,did)
         c.commit()
-    except:
-        c.rollback()
-        raise
     finally:
         c.close()
-    url=public_base_url(req)+'/activate-driver/'+raw
-    im=qrcode.make(url); bio=io.BytesIO(); im.save(bio,'PNG')
-    return {'url':url,'png_data_url':'data:image/png;base64,'+base64.b64encode(bio.getvalue()).decode('ascii'),'reusable':True}
+    url=public_base_url(req)+'/driver/'+public_id
+    im=qrcode.make(url)
+    bio=io.BytesIO()
+    im.save(bio,'PNG')
+    return JSONResponse({'url':url,'png_data_url':'data:image/png;base64,'+
+        base64.b64encode(bio.getvalue()).decode('ascii'),'reusable':True},headers=DRIVER_PAGE_HEADERS)
+
 
 @app.get('/api/driver-activation/{token}')
 def activation_info(token:str):
     c=db()
     try:
-        r=c.execute('''SELECT t.*,d.name,d.active FROM driver_activation_tokens t JOIN drivers d ON d.id=t.driver_id WHERE t.token_hash=?''',(thash(token),)).fetchone()
-        if not r or r['revoked_at'] or not r['active']:
-            raise HTTPException(410,'此司機登入網址已停用，請向管理員取得新網址')
-        return {'driver':r['name'],'reusable':True}
+        driver=legacy_driver_link(c,token)
+        if not driver:
+            raise HTTPException(410,'請向管理員確認司機登入網址')
+        return JSONResponse({'driver':driver['name'],'reusable':True,'pin_required':True},headers=DRIVER_PAGE_HEADERS)
     finally:
         c.close()
 
-@app.post('/api/driver-activation/{token}')
-async def activate_driver(token:str, req:Request):
-    # The long-lived URL is the credential; no PIN, device binding or one-use rule.
+
+DRIVER_COOKIE='driver_session'
+DRIVER_SESSION_HOURS=12
+DRIVER_LOGIN_WINDOW=900
+DRIVER_LOGIN_ERROR='無法登入，請核對專屬網址與 PIN，或稍後再試。'
+DRIVER_ACCOUNT_LIMIT=5
+DRIVER_SOURCE_LIMIT=30
+DUMMY_DRIVER_PIN_HASH=hash_secret('unconfigured')
+
+
+def lock_driver_login(c, key):
+    if USE_POSTGRES:
+        c.execute('SELECT pg_advisory_xact_lock(63001,hashtext(?))',(key,))
+    elif not c.in_transaction:
+        c.execute('BEGIN IMMEDIATE')
+
+
+def driver_source_key(req):
+    # Render/Cloudflare overwrites this single-address header. Uvicorn's wildcard
+    # proxy setting can otherwise accept the caller's leftmost X-Forwarded-For.
+    if os.getenv('RENDER_SERVICE_ID') or os.getenv('RENDER','').lower()=='true':
+        addresses=req.headers.getlist('cf-connecting-ip')
+        host=addresses[0] if len(addresses)==1 else ''
+    else:
+        host=req.client.host if req.client else ''
+    try:
+        addr=ip_address(host)
+        host=str(getattr(addr,'ipv4_mapped',None) or addr)
+    except ValueError:
+        host='unknown'
+    return 'source:'+thash(host)
+
+
+def login_limit(c, key, stamp):
+    row=c.execute('SELECT attempts,expires_at FROM driver_login_limits WHERE scope_key=?',(key,)).fetchone()
+    return (row['attempts'],row['expires_at']) if row and row['expires_at']>stamp else (0,stamp+DRIVER_LOGIN_WINDOW)
+
+
+def save_login_limit(c, key, attempts, expiry):
+    c.execute("""INSERT INTO driver_login_limits(scope_key,attempts,expires_at) VALUES(?,?,?)
+        ON CONFLICT(scope_key) DO UPDATE SET attempts=excluded.attempts,expires_at=excluded.expires_at""",
+        (key,attempts,expiry))
+
+
+def verify_driver_pin(pin, stored):
+    if stored and stored.startswith('pbkdf2-sha256-v2$'):
+        try:
+            _,salt,digest=stored.split('$')
+            got=hashlib.pbkdf2_hmac('sha256',pin.encode(),base64.b64decode(salt),600000)
+            return hmac.compare_digest(got,base64.b64decode(digest))
+        except (TypeError,ValueError):
+            return False
+    return verify_secret(pin,stored or DUMMY_DRIVER_PIN_HASH) and bool(stored)
+
+
+def hash_driver_pin(pin):
+    salt=secrets.token_bytes(16)
+    digest=hashlib.pbkdf2_hmac('sha256',pin.encode(),salt,600000)
+    return 'pbkdf2-sha256-v2$'+base64.b64encode(salt).decode()+'$'+base64.b64encode(digest).decode()
+
+
+def authenticate_driver_login(public_id,pin,source_key,legacy_token):
     c=db()
     try:
-        r=c.execute('''SELECT t.driver_id,d.active FROM driver_activation_tokens t JOIN drivers d ON d.id=t.driver_id WHERE t.token_hash=? AND t.revoked_at IS NULL''',(thash(token),)).fetchone()
-        if not r or not r['active']:
-            raise HTTPException(410,'此司機登入網址已停用，請向管理員取得新網址')
-        raw=secrets.token_urlsafe(32)
-        c.execute('INSERT INTO driver_sessions(token_hash,driver_id,device_id,expires_at) VALUES(?,?,?,?)',(thash(raw),r['driver_id'],None,future_iso(hours=12)))
+        stamp=int(datetime.now(timezone.utc).timestamp())
+        expired='SELECT scope_key FROM driver_login_limits WHERE expires_at<=? LIMIT 50'
+        if USE_POSTGRES:
+            expired+=' FOR UPDATE SKIP LOCKED'
+        c.execute('DELETE FROM driver_login_limits WHERE scope_key IN ('+expired+')',(stamp,))
         c.commit()
-        return {'ok':True,'token':raw}
-    except:
-        c.rollback()
-        raise
+        lock_driver_login(c,source_key)
+        stamp=int(datetime.now(timezone.utc).timestamp())
+        source_attempts,source_expiry=login_limit(c,source_key,stamp)
+        if source_attempts>=DRIVER_SOURCE_LIMIT:
+            raise HTTPException(429,DRIVER_LOGIN_ERROR)
+        save_login_limit(c,source_key,source_attempts+1,source_expiry)
+        driver_id=None
+        if legacy_token is not None:
+            row=legacy_driver_link(c,legacy_token)
+            driver_id=row['id'] if row else None
+        elif re.fullmatch(DRIVER_PUBLIC_ID_PATTERN,public_id):
+            row=c.execute('SELECT driver_id FROM driver_login_links WHERE public_id=?',(public_id,)).fetchone()
+            driver_id=row['driver_id'] if row else None
+        key='driver:'+str(driver_id) if driver_id is not None else None
+        if key:
+            lock_driver_login(c,key)
+        failures,expiry=login_limit(c,key,stamp) if key else (0,0)
+        if failures>=DRIVER_ACCOUNT_LIMIT:
+            c.commit()
+            raise HTTPException(401,DRIVER_LOGIN_ERROR)
+        driver=c.execute('SELECT active,pin_hash FROM drivers WHERE id=?',(driver_id,)).fetchone() if key else None
+        valid_pin=bool(re.fullmatch(r'[0-9]{4,12}',pin))
+        verified=verify_driver_pin(pin if valid_pin else '',driver['pin_hash'] if driver and driver['active'] else None)
+        if not (valid_pin and verified):
+            if key:
+                save_login_limit(c,key,failures+1,expiry)
+            audit(c,'DRIVER' if key else 'ANONYMOUS',driver_id,'DRIVER',
+                  'DRIVER_LOGIN_COOLDOWN' if key and failures+1>=DRIVER_ACCOUNT_LIMIT else 'DRIVER_LOGIN_FAILED',
+                  'DRIVER',driver_id if key else '',after={'source':source_key})
+            c.commit()
+            raise HTTPException(401,DRIVER_LOGIN_ERROR)
+        raw=secrets.token_urlsafe(32)
+        expiry_at=future_iso(hours=DRIVER_SESSION_HOURS)
+        c.execute('INSERT INTO driver_sessions(token_hash,driver_id,expires_at) VALUES(?,?,?)',
+                  (thash(raw),driver_id,expiry_at))
+        c.execute('DELETE FROM driver_login_limits WHERE scope_key=?',(key,))
+        audit(c,'DRIVER',driver_id,'DRIVER','DRIVER_LOGIN_SUCCEEDED','DRIVER',driver_id,after={'source':source_key})
+        c.commit()
+        return raw,expiry_at
     finally:
         c.close()
 
+
 @app.post('/api/driver/unlock')
-async def driver_unlock(req:Request):
-    p=await req.json(); c=db(); dev=c.execute('''SELECT dd.*,d.pin_hash FROM driver_devices dd JOIN drivers d ON d.id=dd.driver_id WHERE dd.device_key=? AND dd.revoked_at IS NULL''',(p.get('device_key',''),)).fetchone()
-    if not dev or not verify_secret(p.get('pin',''),dev['pin_hash'] or ''):c.close();raise HTTPException(401,'裝置或PIN錯誤')
-    raw=secrets.token_urlsafe(32);c.execute('INSERT INTO driver_sessions(token_hash,driver_id,device_id,expires_at) VALUES(?,?,?,?)',(thash(raw),dev['driver_id'],dev['id'],future_iso(hours=12)));c.commit();c.close();return {'token':raw}
+@app.post('/api/driver-activation/{legacy_token}')
+async def driver_unlock(req:Request,legacy_token:str|None=None):
+    if (_PRODUCTION_RUNTIME and req.url.scheme!='https') or req.headers.get('sec-fetch-site') in ('cross-site','same-site'):
+        raise HTTPException(403,DRIVER_LOGIN_ERROR)
+    if req.headers.get('content-type','').split(';',1)[0]!='application/json':
+        raise HTTPException(400,DRIVER_LOGIN_ERROR)
+    try:
+        payload=await req.json()
+    except ValueError:
+        payload={}
+    if not isinstance(payload,dict):
+        payload={}
+    pin=payload.get('pin')
+    public_id=payload.get('login_id')
+    raw,expiry_at=await run_in_threadpool(authenticate_driver_login,public_id if isinstance(public_id,str) else '',
+        pin if isinstance(pin,str) else '',driver_source_key(req),legacy_token)
+    response=JSONResponse({'ok':True,'expires_at':expiry_at},headers=DRIVER_PAGE_HEADERS)
+    response.set_cookie(DRIVER_COOKIE,raw,max_age=DRIVER_SESSION_HOURS*3600,httponly=True,
+        secure=_PRODUCTION_RUNTIME or req.url.scheme=='https',samesite='strict',path='/api/driver')
+    return response
+
+
+def driver_session_token(req):
+    if req.cookies.get(DRIVER_COOKIE) and req.method not in ('GET','HEAD','OPTIONS'):
+        origin=req.headers.get('origin')
+        if req.headers.get('sec-fetch-site') in ('cross-site','same-site') or (
+                origin and origin not in (str(req.base_url).rstrip('/'),APP_BASE_URL)):
+            raise HTTPException(403,'無法驗證請求來源')
+    auth=req.headers.get('Authorization','')
+    return req.cookies.get(DRIVER_COOKIE) or (auth[7:] if auth.startswith('Bearer ') else '')
+
+
 def driver_auth(req):
-    auth=req.headers.get('Authorization',''); raw=auth[7:] if auth.startswith('Bearer ') else ''
-    c=db();r=c.execute('SELECT * FROM driver_sessions WHERE token_hash=? AND expires_at>?',(thash(raw),now())).fetchone();c.close();
-    if not r:raise HTTPException(401,'DRIVER_UNAUTHENTICATED')
+    raw=driver_session_token(req)
+    c=db()
+    try:
+        r=c.execute("""SELECT s.*,l.public_id FROM driver_sessions s JOIN drivers d ON d.id=s.driver_id
+            LEFT JOIN driver_login_links l ON l.driver_id=s.driver_id
+            LEFT JOIN driver_devices old ON old.id=s.device_id
+            WHERE s.token_hash=? AND s.expires_at>? AND d.active=1 AND old.revoked_at IS NULL""",
+            (thash(raw),now())).fetchone() if raw else None
+    finally:
+        c.close()
+    if not r:
+        raise HTTPException(401,'DRIVER_UNAUTHENTICATED')
     return dict(r)
+
+
+@app.get('/api/driver/session')
+def driver_session(req:Request):
+    session=driver_auth(req)
+    return JSONResponse({'login_id':session['public_id'],'expires_at':session['expires_at']},headers=DRIVER_PAGE_HEADERS)
+
+
+@app.post('/api/driver/logout')
+def driver_logout(req:Request):
+    raw=driver_session_token(req)
+    if raw:
+        c=db()
+        try:
+            c.execute('DELETE FROM driver_sessions WHERE token_hash=?',(thash(raw),))
+            c.commit()
+        finally:
+            c.close()
+    response=JSONResponse({'ok':True},headers=DRIVER_PAGE_HEADERS)
+    response.delete_cookie(DRIVER_COOKIE,path='/api/driver',httponly=True,samesite='strict',
+                           secure=_PRODUCTION_RUNTIME or req.url.scheme=='https')
+    return response
+
+
 DOCUMENT_CORRECTION_EVENT = """SELECT al.action FROM audit_logs al
     WHERE al.entity_type='DELIVERY' AND al.entity_id=CAST(x.id AS TEXT)
       AND al.action IN ('BRANCH_DOCUMENT_PROPOSED','DRIVER_DOCUMENT_CONFIRMED')
@@ -3082,9 +3284,21 @@ async def create_driver(req:Request):
     c=db(); cur=c.execute('INSERT INTO drivers(name,active) VALUES(?,1)',(name,)); did=cur.lastrowid; audit(c,'USER',u['id'],u['role'],'CREATE_DRIVER','DRIVER',did); c.commit(); c.close(); return {'ok':True,'id':did}
 @app.patch('/api/drivers/{did}')
 async def update_driver(req:Request,did:int):
-    u=require_user(req,['ADMIN']); p=await req.json(); c=db(); vals={k:p[k] for k in ['name','active'] if k in p}
-    if vals:c.execute('UPDATE drivers SET '+','.join(k+'=?' for k in vals)+' WHERE id=?',(*vals.values(),did))
-    audit(c,'USER',u['id'],u['role'],'UPDATE_DRIVER','DRIVER',did,after=vals); c.commit(); c.close(); return {'ok':True}
+    u=require_user(req,['ADMIN'])
+    p=await req.json()
+    vals={k:p[k] for k in ['name','active'] if k in p}
+    c=db()
+    try:
+        lock_driver_login(c,'driver:'+str(did))
+        if vals:
+            c.execute('UPDATE drivers SET '+','.join(k+'=?' for k in vals)+' WHERE id=?',(*vals.values(),did))
+        if 'active' in vals and not vals['active']:
+            c.execute('DELETE FROM driver_sessions WHERE driver_id=?',(did,))
+        audit(c,'USER',u['id'],u['role'],'UPDATE_DRIVER','DRIVER',did,after=vals)
+        c.commit()
+    finally:
+        c.close()
+    return {'ok':True}
 
 @app.delete('/api/drivers/{did}')
 async def delete_driver(req:Request,did:int):
@@ -3100,9 +3314,42 @@ async def delete_driver(req:Request,did:int):
     c.execute('DELETE FROM drivers WHERE id=?',(did,)); audit(c,'USER',u['id'],u['role'],'DELETE_DRIVER','DRIVER',did,after={'name':d['name']}); c.commit(); c.close(); return {'ok':True}
 @app.post('/api/drivers/{did}/pin')
 async def reset_driver_pin(req:Request,did:int):
-    u=require_user(req,['ADMIN']); p=await req.json(); pin=str(p.get('pin',''))
-    if len(pin)!=4 or not pin.isdigit(): raise HTTPException(400,'PIN需為4位數字')
-    c=db(); c.execute('UPDATE drivers SET pin_hash=? WHERE id=?',(hash_secret(pin),did)); audit(c,'USER',u['id'],u['role'],'RESET_DRIVER_PIN','DRIVER',did); c.commit(); c.close(); return {'ok':True}
+    u=require_user(req,['ADMIN'])
+    p=await req.json()
+    pin=p.get('pin','')
+    if not isinstance(pin,str) or not re.fullmatch(r'[0-9]{6,12}',pin):
+        raise HTTPException(400,'新 PIN 需為 6 至 12 位數字')
+    encoded=await run_in_threadpool(hash_driver_pin,pin)
+    c=db()
+    try:
+        lock_driver_login(c,'driver:'+str(did))
+        if not c.execute('UPDATE drivers SET pin_hash=? WHERE id=?',(encoded,did)).rowcount:
+            raise HTTPException(404,'找不到司機')
+        c.execute('DELETE FROM driver_sessions WHERE driver_id=?',(did,))
+        c.execute('DELETE FROM driver_login_limits WHERE scope_key=?',('driver:'+str(did),))
+        audit(c,'USER',u['id'],u['role'],'RESET_DRIVER_PIN','DRIVER',did)
+        c.commit()
+    finally:
+        c.close()
+    return {'ok':True}
+
+
+@app.post('/api/drivers/{did}/sessions/revoke')
+def revoke_driver_sessions(req:Request,did:int):
+    u=require_user(req,['ADMIN'])
+    c=db()
+    try:
+        lock_driver_login(c,'driver:'+str(did))
+        if not c.execute('SELECT 1 FROM drivers WHERE id=?',(did,)).fetchone():
+            raise HTTPException(404,'找不到司機')
+        count=c.execute('DELETE FROM driver_sessions WHERE driver_id=?',(did,)).rowcount
+        audit(c,'USER',u['id'],u['role'],'REVOKE_DRIVER_SESSIONS','DRIVER',did,after={'count':count})
+        c.commit()
+    finally:
+        c.close()
+    return {'ok':True,'revoked':count}
+
+
 @app.get('/api/drivers/{did}/devices')
 def driver_devices(req:Request,did:int):
     require_user(req,['ADMIN']); c=db(); rows=[dict(x) for x in c.execute('SELECT id,driver_id,activated_at,revoked_at,last_seen_at FROM driver_devices WHERE driver_id=? ORDER BY id DESC',(did,)).fetchall()]; c.close(); return rows

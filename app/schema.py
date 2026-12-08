@@ -10,6 +10,8 @@ BASE_SCHEMA = r"""
     CREATE TABLE IF NOT EXISTS password_resets(id INTEGER PRIMARY KEY, user_id INTEGER, token_hash TEXT UNIQUE, expires_at TEXT, used_at TEXT, created_at TEXT);
     CREATE TABLE IF NOT EXISTS routes(id INTEGER PRIMARY KEY, code TEXT UNIQUE, name TEXT, active INTEGER DEFAULT 1);
     CREATE TABLE IF NOT EXISTS drivers(id INTEGER PRIMARY KEY, name TEXT, active INTEGER DEFAULT 1, pin_hash TEXT);
+    CREATE TABLE IF NOT EXISTS driver_login_links(driver_id BIGINT PRIMARY KEY REFERENCES drivers(id) ON DELETE CASCADE, public_id TEXT UNIQUE NOT NULL);
+    CREATE TABLE IF NOT EXISTS driver_login_limits(scope_key TEXT PRIMARY KEY, attempts INTEGER NOT NULL, expires_at BIGINT NOT NULL);
     CREATE TABLE IF NOT EXISTS driver_devices(id INTEGER PRIMARY KEY, driver_id INTEGER, device_key TEXT UNIQUE, activated_at TEXT, revoked_at TEXT, last_seen_at TEXT);
     CREATE TABLE IF NOT EXISTS driver_activation_tokens(id INTEGER PRIMARY KEY, driver_id INTEGER, token_hash TEXT UNIQUE, created_at TEXT, expires_at TEXT, used_at TEXT, revoked_at TEXT, created_by INTEGER);
     CREATE TABLE IF NOT EXISTS branches(id INTEGER PRIMARY KEY, code TEXT UNIQUE, name TEXT, route_id INTEGER, stop_order INTEGER, active INTEGER DEFAULT 1, pin_hash TEXT, access_token_hash TEXT UNIQUE, qr_created_at TEXT, address TEXT DEFAULT '', phone TEXT DEFAULT '', contact_name TEXT DEFAULT '', contact_info TEXT DEFAULT '', delivery_weekdays TEXT DEFAULT '1,2,3,4,5', delivery_frequency TEXT DEFAULT '每週固定');
@@ -67,6 +69,7 @@ def initialize_schema(connection, postgres, migrations):
         else:
             tx.execute('BEGIN IMMEDIATE')
         tx.executescript(BASE_SCHEMA)
+        tx.execute('CREATE INDEX IF NOT EXISTS driver_login_limits_expiry ON driver_login_limits(expires_at)')
         for migration in migrations:
             migration(tx)
         tx.execute('CREATE TABLE IF NOT EXISTS schema_migrations(version TEXT PRIMARY KEY)')
@@ -81,7 +84,7 @@ def initialize_schema(connection, postgres, migrations):
 def validate_schema(connection):
     # Verify all expected tables/columns, including old-schema migration additions.
     for name, body in re.findall(r'CREATE TABLE IF NOT EXISTS (\w+)\((.*?)\);', BASE_SCHEMA, re.S):
-        columns = re.findall(r'(?:^|,)\s*(\w+)\s+(?:INTEGER|TEXT)', body)
+        columns = re.findall(r'(?:^|,)\s*(\w+)\s+(?:BIGINT|INTEGER|TEXT)', body)
         connection.execute('SELECT '+','.join(columns)+' FROM '+name+' WHERE 1=0')
     connection.execute('SELECT id,branch_id,name,active,created_at,updated_at FROM branch_signers WHERE 1=0')
     connection.execute('SELECT secretary_signature,secretary_signed_at FROM daily_routes WHERE 1=0')
