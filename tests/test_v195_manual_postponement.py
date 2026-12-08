@@ -200,7 +200,7 @@ class ManualPostponementCases:
         self.assertEqual(result.status_code,200,result.text); self.assertEqual(before,protected())
         response=self.client.get('/api/driver-activation/v195-preserved-qr')
         self.assertEqual(response.status_code,200,response.text)
-        response=self.client.post('/api/driver/unlock',json={'device_key':'v195-preserved-device','pin':'8642'})
+        response=self.client.post('/api/driver-activation/v195-preserved-qr',json={'pin':'8642'})
         self.assertEqual(response.status_code,200,response.text)
         with self.connection() as c:
             self.assertTrue(c.execute('SELECT 1 FROM driver_sessions WHERE token_hash=?',(main.thash('v195-preserved-session'),)).fetchone())

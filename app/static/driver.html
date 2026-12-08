@@ -10,7 +10,25 @@
 .driver-quantity-cell span{display:block;color:#59677a;font-size:13px}
 .driver-quantity-cell strong{display:block;font-size:21px;overflow-wrap:anywhere}
 }
-</style></head><body><main class="mobile"><div class="card"><h1>今日配送</h1><div id="unlock"><p>請使用司機專屬 QR Code 或網址登入。已啟用的舊裝置仍可使用 PIN。</p><input id="pin" maxlength="4" inputmode="numeric" style="width:100%;font-size:28px;text-align:center"><button class="btn big" style="margin-top:10px" onclick="unlockDriver()">進入今日路線</button></div>
+#unlock label{display:block;font-weight:700;margin-bottom:6px}
+#unlock input{width:100%;font-size:24px;min-height:48px;letter-spacing:.12em}
+#unlock button{margin-top:10px}
+#driverLoginStatus:not(:empty){margin-top:12px;color:#a32222}
+#driverAccount:not(:empty){font-weight:700}
+</style></head><body data-driver-login="__DRIVER_LOGIN_ID__" data-driver-name="__DRIVER_NAME__">
+<main class="mobile"><div class="card"><h1 id="driverTitle">司機登入</h1>
+<div id="unlock">
+  <p id="driverAccount"></p>
+  <p id="driverLoginHelp">請開啟司機專屬登入網址，或掃描既有司機 QR Code。</p>
+  <form id="driverLoginForm" class="hidden">
+    <label for="pin">司機 PIN</label>
+    <input id="pin" name="pin" type="password" inputmode="numeric" autocomplete="current-password"
+      maxlength="12" pattern="[0-9]{4,12}" required aria-describedby="driverLoginHelp driverLoginStatus">
+    <button class="btn big" type="submit">登入今日配送</button>
+  </form>
+  <div id="driverLoginStatus" role="status" aria-live="polite"></div>
+</div>
+<button id="driverLogout" class="btn alt hidden" type="button">登出</button>
 <div id="routeSwitcher" class="hidden" style="margin:12px 0"></div>
 <div id="list" class="hidden"></div><div id="tomorrowPrefill" class="hidden"></div><div id="routeSigns" class="hidden"></div><div id="msg"></div></div></main><script src="/static/common.js"></script><script src="/static/route-identity.js"></script><script src="/static/delivery-quantities.js"></script><script src="/static/driver-workspace.js" defer></script><script>
 function fmtDateTime(v){
@@ -27,43 +45,104 @@ function fmtDateTime(v){
   return s;
 }
 
-let token=sessionStorage.getItem('driver_session_token'),itemMap={},todayDeliveries=[],todayRoutes=[],handoffNotices=[],selectedRoute=null, taskFilter='all';
+const driverLoginId=/^[A-Za-z0-9_-]{24}$/.test(document.body.dataset.driverLogin)?document.body.dataset.driverLogin:'';
+const driverLoginForm=document.getElementById('driverLoginForm');
+const driverLoginStatus=document.getElementById('driverLoginStatus');
+const driverLogout=document.getElementById('driverLogout');
+let driverExpiryTimer,token=null,itemMap={},todayDeliveries=[],todayRoutes=[],handoffNotices=[],selectedRoute=null,taskFilter='all';
+try { token=sessionStorage.getItem('driver_session_token'); } catch (_) { /* Cookies suffice. */ }
+if(driverLoginId){
+  document.getElementById('driverAccount').textContent=document.body.dataset.driverName;
+  document.getElementById('driverLoginHelp').textContent='請輸入 PIN。換手機、瀏覽器或從桌面捷徑開啟，都使用同一個網址。';
+  driverLoginForm.classList.remove('hidden');
+}
+
+function clearLegacyDriverSession(){
+  token=null;
+  try { sessionStorage.removeItem('driver_session_token'); } catch (_) { /* Storage is optional. */ }
+}
+
+function showDriverLogin(message=''){
+  clearTimeout(driverExpiryTimer);
+  document.getElementById('driverTitle').textContent='司機登入';
+  unlock.classList.remove('hidden');
+  driverLogout.classList.add('hidden');
+  for(const id of ['routeSwitcher','list','tomorrowPrefill','routeSigns']){
+    const el=document.getElementById(id);
+    el.classList.add('hidden');
+    el.replaceChildren();
+  }
+  msg.textContent='';
+  driverLoginStatus.textContent=message;
+}
 
 async function dapi(url,opt={}){
-  opt.headers={...(opt.headers||{}),'Authorization':'Bearer '+token,'Content-Type':'application/json'};
-  let r=await fetch(url,opt), text=await r.text(), j={};
-  try{j=text?JSON.parse(text):{}}catch(_){throw new Error(text||'伺服器回應格式錯誤')}
-  if(!r.ok)throw new Error(j.detail||'錯誤');
+  const headers={...(opt.headers||{}),'Content-Type':'application/json'};
+  if(token)headers.Authorization='Bearer '+token;
+  const r=await fetch(url,{...opt,headers,credentials:'same-origin'});
+  const j=await r.json();
+  if(!r.ok){
+    if(r.status===401&&!url.endsWith('/unlock')){
+      clearLegacyDriverSession();
+      showDriverLogin(url.endsWith('/session')?'':'登入已到期，請重新輸入 PIN。');
+    }
+    throw new Error(j.detail||'操作失敗');
+  }
   return j;
 }
 
-async function resumeDriverSession(){
- if(!token)return;
- try{
-  document.getElementById('unlock').classList.add('hidden');
+async function openDriverWork(expiresAt){
+  clearTimeout(driverExpiryTimer);
+  const remaining=Date.parse(expiresAt)-Date.now();
+  if(Number.isFinite(remaining)){
+    driverExpiryTimer=setTimeout(()=>{
+      clearLegacyDriverSession();
+      showDriverLogin('登入已到期，請重新輸入 PIN。');
+    },Math.max(0,remaining));
+  }
+  driverLoginStatus.textContent='';
+  unlock.classList.add('hidden');
+  driverLogout.classList.remove('hidden');
+  document.getElementById('driverTitle').textContent='今日配送';
   routeSwitcher.classList.remove('hidden');
   list.classList.remove('hidden');
   await load();
- }catch(e){
-  token=null;sessionStorage.removeItem('driver_session_token');
-  document.getElementById('unlock').classList.remove('hidden');
-  routeSwitcher.classList.add('hidden');list.classList.add('hidden');
-  msg.textContent='登入已失效，請重新開啟司機 QR 網址';
- }
 }
-async function unlockDriver(){
+
+async function resumeDriverSession(){
   try{
-    let key=localStorage.getItem('driver_device_key');
-    if(!key)throw new Error('此手機尚未啟用');
-    let x=await api('/api/driver/unlock',{method:'POST',body:JSON.stringify({device_key:key,pin:pin.value})});
-    token=x.token;
-    sessionStorage.setItem('driver_session_token',token);
-    unlock.classList.add('hidden');
-    routeSwitcher.classList.remove('hidden');
-    list.classList.remove('hidden');
-    await load();
-  }catch(e){msg.innerHTML='<div class="error">'+e.message+'</div>'}
+    if(driverLoginId||!token){
+      const session=await dapi('/api/driver/session');
+      if(driverLoginId&&session.login_id!==driverLoginId)return;
+      await openDriverWork(session.expires_at);
+    }else{
+      await openDriverWork();
+    }
+  }catch(e){
+    if(!unlock.classList.contains('hidden'))return;
+    showDriverLogin('配送資料暫時無法載入，請重新整理。');
+  }
 }
+
+driverLoginForm.addEventListener('submit',async event=>{
+  event.preventDefault();
+  if(!driverLoginId)return;
+  const button=driverLoginForm.querySelector('button');
+  button.disabled=true;
+  try{
+    const session=await dapi('/api/driver/unlock',{method:'POST',body:JSON.stringify({login_id:driverLoginId,pin:pin.value})});
+    clearLegacyDriverSession();
+    await openDriverWork(session.expires_at);
+  }catch(e){showDriverLogin(e.message)}
+  finally{pin.value='';button.disabled=false}
+});
+driverLogout.addEventListener('click',async ()=>{
+  try{
+    await dapi('/api/driver/logout',{method:'POST'});
+    clearLegacyDriverSession();
+    showDriverLogin();
+  }catch(e){msg.textContent=e.message}
+});
 
 async function showClaimPicker(){
   try{
