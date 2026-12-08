@@ -1,28 +1,30 @@
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
+import {mkdirSync, readFileSync} from 'node:fs';
 import {chromium, devices} from 'playwright';
 
 const assets = new URL('../app/static/', import.meta.url);
 const source = name => readFileSync(new URL(name, assets), 'utf8');
 const quantities = {document: 15, document_return: 0, outbound: 33, inbound: 44};
+mkdirSync('browser-artifacts',{recursive:true});
 const browser = await chromium.launch();
 try {
   for (const profile of ['Desktop Chrome', 'iPhone 13']) {
     const page = await browser.newPage(devices[profile]);
     const failures = [];
     page.on('pageerror', error => failures.push(error.message));
-    let confirmationText;
     page.on('dialog', async dialog => {
-      confirmationText = dialog.message();
       await dialog.accept();
     });
     const delivery = {
-      id: 1, row_version: 2, service_date: '2026-12-01', branch_name: '匿名分館',
+      id: 1, row_version: 2, service_date: '2026-12-07', branch_name: '匿名分館', route_code: '4',
+      quantity_sources: {document: '總館預填', outbound: '司機填寫', inbound: '司機先行記錄'},
+      quantity_history: {document: {min: 0, max: 5}, inbound: {min: 0, max: 7}},
       status: 'WAITING_DRIVER', document_final: 15, document_return_final: null,
       outbound_final: 33, inbound_final: 44
     };
     const submissions = [];
     const driverConfirmations = [];
+    const officeSubmissions = [];
     await page.addInitScript(() => sessionStorage.setItem('driver_session_token', 'fixture'));
     const driverStop = {...delivery, route_code: '1', status: 'WAITING_DRIVER_RECONFIRM',
       document_return_final: 0, document_correction: {id: 41, reason: '匿名盤點更正', signer: '測試簽收人',
@@ -33,6 +35,33 @@ try {
       if (path === '/branch') {
         return route.fulfill({contentType: 'text/html',
           body: source('branch.html').replace('data-branch-token="__BRANCH_TOKEN__"', 'data-branch-token="fixture"')});
+      }
+      if (path === '/office-fixture') {
+        return route.fulfill({contentType:'text/html',body:`<!doctype html><meta charset="utf-8">
+          <meta name="viewport" content="width=device-width, initial-scale=1">
+          <link rel="stylesheet" href="/static/style.css">
+          <link rel="stylesheet" href="/static/delivery-quantities.css">
+          <dialog id="officeDriverInfoDialog"></dialog>
+          <script src="/static/route-identity.js"></script><script src="/static/delivery-quantities.js"></script>
+          <script src="/static/office-driver-info.js"></script>
+          <script>
+            const api=async (path,options)=> (await fetch(path,options)).json();
+            const statusText=value=>value;
+            openOfficeDriverInfo();
+          </script>`});
+      }
+      if (path.startsWith('/api/office-driver-info')) {
+        if (route.request().method()==='POST') {
+          officeSubmissions.push(route.request().postDataJSON());
+          return route.fulfill({json:{ok:true}});
+        }
+        return route.fulfill({json:{service_date:'2026-12-07',today:'2026-12-08',stops:[{
+          id:2,route_code:'4',branch_code:'fixture',branch_name:'匿名分館',owner_name:'測試司機',
+          status:'WAITING_DRIVER',row_version:3,eligible:true,
+          quantities:{document:5,document_return:null,outbound:33,inbound:null},
+          quantity_sources:{document:'總館預填',outbound:'司機填寫'},
+          draft:{quantities:{document:5,outbound:33},reason:'歷史代填測試'}
+        }]}});
       }
       if (path === '/driver') {
         return route.fulfill({contentType: 'text/html', body: source('driver.html')});
@@ -72,14 +101,51 @@ try {
     assert.equal(await page.locator('#branchSignBtn').count(), 0);
     assert.equal(await page.getByText('分館簽名已送出').count(), 0);
     assert.equal(submissions.length, 0);
-    delivery.status = 'LATE_BRANCH_PENDING';
+    delivery.status = 'WAITING_BRANCH';
     delivery.row_version++;
     await page.getByRole('button', {name:'更新配送狀態'}).click();
-    await page.locator('#docReturn').fill('0');
+    await page.locator('#out[readonly]').waitFor();
+    const geometry=await page.locator('.quantity-row').evaluateAll(rows=>rows.map(row=>row.getBoundingClientRect().top));
+    if(profile==='iPhone 13')assert.equal(new Set(geometry).size,4);
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+    assert.equal(await page.locator('#sig').isVisible(),false);
+    delivery.status = 'LATE_BRANCH_PENDING';
+    delivery.row_version++;
+    await page.evaluate(()=>load());
+    await page.getByText('來源：總館預填，請核對。', {exact:false}).waitFor();
+    await page.getByText('請填箱數，勿填冊數',{exact:false}).first().waitFor();
+    assert.equal(await page.locator('#sig').isVisible(),false);
+    assert.equal(await page.locator('#docReturn').inputValue(),'');
+    await page.locator('[data-zero-for="docReturn"]').click();
+    assert.equal(await page.locator('#docReturn').inputValue(),'0');
     await page.locator('#inn').fill('');
     await page.locator('#inn').fill('44');
     await page.locator('#inn').fill('');
+    async function review() {
+      await page.locator('[data-quantity-check="received"]').check();
+      await page.locator('[data-quantity-check="sent"]').check();
+      await page.locator('#showQuantityReview').click();
+    }
+    const size=profile==='iPhone 13'?'mobile':'desktop';
+    const screenshot=state=>page.locator('#work').screenshot({path:`browser-artifacts/issue61-${size}-${state}.png`});
+    await screenshot('quantities');
+    await review();
+    assert.equal(await page.locator('[data-review="document_return"]').textContent(),'0');
+    assert.equal(await page.locator('[data-review="inbound"]').textContent(),'44 箱');
+    await page.getByText('確認實際數量正確即可繼續。',{exact:false}).waitFor();
+    await screenshot('review');
+    await page.locator('#editQuantityReview').click();
+    assert.equal(await page.locator('#sig').isVisible(),false);
+    assert.equal(await page.locator('#showQuantityReview').isDisabled(),true);
+    await review();
+    await page.locator('#confirmQuantityReview').click();
+    await page.locator('#doc').fill('16');
+    assert.equal(await page.locator('#sig').isVisible(),false);
+    assert.equal(await page.locator('[data-quantity-check="sent"]').isChecked(),true);
+    await page.locator('#doc').fill('15');
     async function sign() {
+      await review();
+      await page.locator('#confirmQuantityReview').click();
       await page.locator('#signer').selectOption('1');
       const canvas = page.locator('#sig');
       await canvas.scrollIntoViewIfNeeded();
@@ -91,17 +157,17 @@ try {
     }
     await sign();
     await page.locator('#branchSignBtn').click();
-    assert.match(confirmationText, /公文－分館送出：0/);
-    assert.match(confirmationText, /圖書－分館送出：44/);
     const edit = page.locator('.history-desktop:visible button, .history-mobile:visible button')
       .filter({hasText: '更正配送數量'});
     await edit.click();
     assert.equal(submissions[0].document_return, 0);
     assert.equal('inbound' in submissions[0], false);
+    assert.deepEqual(submissions[0].quantity_review, quantities);
     for (const [key, value] of Object.entries(quantities)) {
       await page.locator('#corrected-' + key).fill(String(value + 1));
     }
     await page.locator('#reason').fill('匿名盤點更正');
+    await screenshot('correction');
     await sign();
     await page.locator('#branchCorrectBtn').click();
     await page.locator('#branchCorrectBtn').waitFor({state: 'detached'});
@@ -113,11 +179,19 @@ try {
     const confirmCorrection = page.getByRole('button', {name: '確認更正・完成本站'});
     await confirmCorrection.waitFor();
     for (const [before, after] of [[15, 16], [0, 1], [33, 34], [44, 45]]) {
-      await page.getByText(before + ' → ' + after, {exact: true}).waitFor();
+      const unit=before>=33?' 箱':'';
+      await page.getByText(before + unit + ' → ' + after + unit, {exact: true}).waitFor();
     }
     await confirmCorrection.click();
     await confirmCorrection.waitFor({state: 'detached'});
     assert.deepEqual(driverConfirmations, [{document_correction_id: 41}]);
+    await page.goto('https://fixture.invalid/office-fixture');
+    await page.getByText('來源：管理者暫存，請核對。',{exact:false}).first().waitFor();
+    await page.locator('[data-zero-for="office-qty-inbound"]').click();
+    await page.getByRole('button',{name:'送出並開放歷史補簽'}).click();
+    await page.getByText('已開放分館簽收，後續由責任司機確認。').waitFor();
+    assert.equal(officeSubmissions[0].inbound,0);
+    assert.equal('document_return' in officeSubmissions[0],false);
     assert.deepEqual(failures, []);
     console.log(profile + ' PASS');
     await page.close();

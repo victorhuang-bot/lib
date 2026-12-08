@@ -1,0 +1,27 @@
+.delivery-quantities{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:16px 0}
+.quantity-group{--direction:#174e87;--wash:#edf5fc;min-width:0;border:1px solid #c8d8e7;border-top:4px solid var(--direction);border-radius:8px;padding:12px;background:var(--wash);color:#162638}
+.quantity-sent{--direction:#96420d;--wash:#fff3e7;border-color:#ead4bf;border-top-color:var(--direction)}
+.quantity-group h3{color:var(--direction);font-size:24px;margin:0;line-height:1.25}
+.quantity-group p{margin:4px 0 8px}
+.quantity-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(98px,30%);gap:8px;align-items:start;padding:12px 0;border-top:1px solid rgba(22,38,56,.15)}
+.quantity-description label{display:block;font-weight:700;font-size:16px;line-height:1.35}
+.quantity-description small{display:block;margin-top:4px;font-size:13px;line-height:1.35}
+.quantity-description small:empty{display:none}
+.quantity-description .quantity-warning{color:#813707;font-weight:700}
+.quantity-control input{display:block;box-sizing:border-box;width:100%;min-width:0;min-height:46px;text-align:right;font-variant-numeric:tabular-nums;font-size:21px;padding:6px}
+.quantity-control input[readonly]{background:#e7ebef}
+.quantity-control .quantity-zero{min-height:44px;width:100%;margin-top:4px;padding:6px;font-size:14px}
+.quantity-check{display:flex;gap:8px;align-items:center;min-height:44px;font-size:15px}
+.quantity-check input{width:20px;height:20px;margin:0;flex:none}
+.quantity-review{margin:16px 0}
+.quantity-review table{width:100%;table-layout:fixed;border-collapse:collapse}
+.quantity-review caption{text-align:left;font-size:20px;font-weight:700;margin-bottom:8px}
+.quantity-review :is(th,td){padding:8px 4px;border-bottom:1px solid #dce3eb;text-align:right;overflow-wrap:anywhere}
+.quantity-review :is(th,td):first-child{text-align:left;width:18%}
+.quantity-review .received{color:#174e87}
+.quantity-review .sent{color:#96420d}
+.quantity-review td{font-size:18px;font-weight:700;font-variant-numeric:tabular-nums}
+.quantity-review .toolbar{display:flex;gap:8px;flex-wrap:wrap}
+.quantity-review button{min-height:44px}
+@media(max-width:700px){.delivery-quantities{grid-template-columns:minmax(0,1fr)}}
+@media(min-width:701px){main.mobile:has(#work .delivery-quantities){max-width:860px}}

@@ -1419,7 +1419,8 @@ def get_office_driver_info(req:Request, service_date:str|None=None):
         return {'service_date':day,'today':today(),'stops':[
             {key:row[key] for key in ('id','route_code','branch_code','branch_name','status','row_version','owner_name')}
             | {'quantities':delivery_quantities(row),'note':row['note_final'],
-               'eligible':office_driver_info_eligible(c,row,locked),'draft':office_driver_info_draft(c,row)}
+               'eligible':office_driver_info_eligible(c,row,locked),'draft':office_driver_info_draft(c,row),
+               'quantity_sources':delivery_quantity_sources(c,row)}
             for row in office_driver_info_rows(c,day)]}
     finally:
         c.close()
@@ -1488,6 +1489,72 @@ async def save_office_driver_info(did:int, req:Request):
 
 def delivery_quantities(delivery):
     return {key: delivery[f'{key}_final'] for key in DELIVERY_QUANTITY_FIELDS}
+
+
+def branch_quantity_history(c, delivery):
+    fields = ','.join(f'{key}_final' for key in DELIVERY_QUANTITY_FIELDS)
+    rows = c.execute(f"""SELECT {fields} FROM deliveries
+        WHERE branch_id=? AND service_date<? AND status='STOP_COMPLETED'
+          AND branch_signed_at IS NOT NULL AND driver_confirmed_at IS NOT NULL
+        ORDER BY service_date DESC,id DESC LIMIT 30""",
+        (delivery['branch_id'], delivery['service_date'])).fetchall()
+    history = {}
+    for key in DELIVERY_QUANTITY_FIELDS:
+        samples = [row[f'{key}_final'] for row in rows
+                   if row[f'{key}_final'] is not None and row[f'{key}_final'] >= 0]
+        if len(samples) >= 5:
+            history[key] = {'min': min(samples), 'max': max(samples)}
+    return history
+
+
+def delivery_quantity_sources(c, delivery):
+    event_fields = {
+        'PREFILL_DOCUMENT': ('document', '總館預填'),
+        'SET_DOCUMENT': ('document', '總館填寫'),
+        'BATCH_SET_DOCUMENT': ('document', '總館批次填寫'),
+        'PREFILL_TOMORROW_OUTBOUND': ('outbound', '司機預填'),
+        'SET_OR_EDIT_OUTBOUND': ('outbound', '司機填寫'),
+        'DRIVER_SET_LATE_INBOUND': ('inbound', '司機先行記錄'),
+    }
+    current = delivery_quantities(delivery)
+    sources = {}
+    rows = c.execute("""SELECT action,after_json FROM audit_logs
+        WHERE (entity_type='DELIVERY' AND entity_id=?)
+           OR (entity_type='DAY' AND entity_id=? AND action='ZERO_ALL_DOCUMENTS')
+        ORDER BY id DESC""", (str(delivery['id']), delivery['service_date'])).fetchall()
+    for row in rows:
+        action = row['action']
+        if action == 'ZERO_ALL_DOCUMENTS' and not delivery['branch_signed_at']:
+            values, label = {'document': 0}, '總館批次填 0'
+        elif action in event_fields:
+            key, label = event_fields[action]
+            saved = json.loads(row['after_json'])
+            values = {key: saved.get('inbound' if key == 'inbound' else 'qty')}
+        elif action in ('OFFICE_DRIVER_INFO_SUBMITTED', 'BRANCH_SIGN', 'BRANCH_LATE_SIGN',
+                        'DRIVER_DOCUMENT_CONFIRMED'):
+            saved = json.loads(row['after_json'])
+            if action == 'OFFICE_DRIVER_INFO_SUBMITTED':
+                values, label = saved['quantities'], '管理者代填'
+            else:
+                values, label = saved, '分館簽收紀錄'
+        else:
+            continue
+        for key, value in current.items():
+            if value is not None and key not in sources and values.get(key) == value:
+                sources[key] = label
+    return {key: sources.get(key, '既有配送紀錄') for key, value in current.items()
+            if value is not None}
+
+
+def verify_branch_quantity_review(payload, quantities):
+    # Older clients do not send a review snapshot. Current clients send the four
+    # effective quantities, including explicit nulls, with their row version.
+    if 'quantity_review' in payload:
+        review = payload['quantity_review']
+        if (type(payload.get('row_version')) is not int or not isinstance(review, dict)
+                or any(value is not None and type(value) is not int for value in review.values())
+                or review != quantities):
+            raise HTTPException(409, '核對數量已變更，請重新核對後簽名')
 
 
 BRANCH_DOCUMENT_EVENTS = """SELECT 1 FROM audit_logs al
@@ -2190,6 +2257,9 @@ def branch_today(req:Request):
         out=dict(x); out['correction']=dict(corr) if corr else None; out['items']=items
         out['can_correct_document']=can_correct_branch_document(c,x)
         out['office_quantity_draft']=office_quantity_draft(c,x) if out['can_correct_document'] else None
+        if x['status'] in ('WAITING_BRANCH','LATE_BRANCH_PENDING') or out['can_correct_document']:
+            out['quantity_sources']=delivery_quantity_sources(c,x)
+            out['quantity_history']=branch_quantity_history(c,x)
         proposal=pending_document_correction(c,x)
         out['pending_document']=proposal.get('document') if proposal else None
         out['document_corrections_pending']=bool(proposal)
@@ -2342,6 +2412,7 @@ async def branch_sign(req:Request):
         for key in DELIVERY_QUANTITY_FIELDS:
             if key in p and p[key] is not None:
                 quantities[key]=branch_document_quantity(p[key])
+        verify_branch_quantity_review(p, quantities)
         if quantities['document'] is None:
             raise HTTPException(400,'請填寫公文－總館送出實收數量（無公文請填 0）')
 
@@ -2430,6 +2501,7 @@ async def branch_correct_document(req:Request):
         if p.get('row_version')!=x['row_version']:
             raise HTTPException(409,'配送資料已更新，請重新整理後再更正')
         before=delivery_quantities(x)
+        verify_branch_quantity_review(p, before | quantities)
         if not any(value!=before[key] for key,value in quantities.items()):
             raise HTTPException(400,'請至少更正一項數量')
         signer,signature=_selected_signing_identity(c,sess,p)

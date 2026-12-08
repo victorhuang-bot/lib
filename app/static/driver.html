@@ -1,4 +1,4 @@
-<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" type="image/png" href="/static/moving-match-favicon.png"><title>司機工作頁</title><link rel="stylesheet" href="/static/style.css"><link rel="stylesheet" href="/static/route-identity.css"><style>
+<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" type="image/png" href="/static/moving-match-favicon.png"><title>司機工作頁</title><link rel="stylesheet" href="/static/style.css"><link rel="stylesheet" href="/static/route-identity.css"><link rel="stylesheet" href="/static/delivery-quantities.css"><style>
 .driver-mobile-summary{display:none}
 @media(max-width:700px){
 .driver-desktop-summary{display:none}
@@ -12,7 +12,7 @@
 }
  .driver-count-rows{display:grid;gap:8px;margin:12px 0}.driver-count-line{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px;border:1px solid #dce3eb;border-radius:10px}.driver-count-line span{font-weight:600}.driver-count-line strong{font-size:20px;font-variant-numeric:tabular-nums;text-align:right}.driver-outbound-qty{display:block;width:100%;min-width:120px;max-width:100%;height:52px;box-sizing:border-box;font-size:20px;font-variant-numeric:tabular-nums;padding:12px 14px;margin:8px 0 12px}</style></head><body><main class="mobile"><div class="card"><h1>今日配送</h1><div id="unlock"><p>請使用司機專屬 QR Code 或網址登入。已啟用的舊裝置仍可使用 PIN。</p><input id="pin" maxlength="4" inputmode="numeric" style="width:100%;font-size:28px;text-align:center"><button class="btn big" style="margin-top:10px" onclick="unlockDriver()">進入今日路線</button></div>
 <div id="routeSwitcher" class="hidden" style="margin:12px 0"></div>
-<div id="list" class="hidden"></div><div id="tomorrowPrefill" class="hidden"></div><div id="routeSigns" class="hidden"></div><div id="msg"></div></div></main><script src="/static/common.js"></script><script src="/static/route-identity.js"></script><script>
+<div id="list" class="hidden"></div><div id="tomorrowPrefill" class="hidden"></div><div id="routeSigns" class="hidden"></div><div id="msg"></div></div></main><script src="/static/common.js"></script><script src="/static/route-identity.js"></script><script src="/static/delivery-quantities.js"></script><script>
 function fmtDateTime(v){
   if(v===null||v===undefined||v==='') return '—';
   const s=String(v).trim();
@@ -111,7 +111,7 @@ async function loadTomorrowPrefill(){
       '<p class="muted">僅可提前填寫「圖書－倉庫送出」箱數，隔日自動帶入當日配送；明日不可提前簽收。</p>'+
       (rows.length?rows.map(d=>'<div style="border-top:1px solid #dce3eb;padding:12px 0">'+
         '<b>'+escapeText(d.route_code)+'線｜'+escapeText(d.branch_name)+'</b>'+
-        '<label for="tomorrowQty'+d.id+'">圖書－倉庫送出（箱）</label>'+
+        '<label for="tomorrowQty'+d.id+'">圖書－倉庫送出（送到分館，填箱數，勿填冊數）</label>'+
         '<input class="driver-outbound-qty" id="tomorrowQty'+d.id+'" type="number" min="0" max="1000000" step="1" inputmode="numeric" value="'+(d.outbound_final??'')+'">'+
         '<button class="btn" onclick="saveTomorrowQty('+d.id+')">'+(d.outbound_final==null?'儲存明日數量':'更新明日數量')+'</button></div>').join(''):'<p>目前沒有指派給你的明日配送站點。</p>')+'</div>';
   }catch(e){
@@ -213,18 +213,20 @@ function itemText(id){
   return a.length?a.map(x=>`${driverItemName(x)} × ${x.quantity}`).join('、'):'無';
 }
 function driverCountLine(label,value){return `<div class="driver-count-line"><span>${label}</span><strong>${value===null||value===undefined?'待補':value}</strong></div>`;}
-function driverCountRows(d){return '<div class="driver-count-rows">'+driverCountLine('公文－總館送出',d.document_final)+driverCountLine('公文－分館送出',d.document_return_final)+driverCountLine('圖書－倉庫送出（箱）',d.outbound_final)+driverCountLine('圖書－分館送出（箱）',d.inbound_final)+'</div>';}
-function outboundEditor(d){if(!['WAITING_DRIVER','WAITING_SECRETARY','WAITING_BRANCH'].includes(d.status))return '';let saved=d.outbound_final;return `<p><b>其他隨車物品：</b>${itemText(d.id)}</p>${driverCountRows(d)}<label for="o${d.id}"><b>填寫圖書－倉庫送出箱數</b></label><input id="o${d.id}" type="number" min="0" step="1" inputmode="numeric" class="driver-outbound-qty" value="${saved??''}" placeholder="圖書－倉庫送出箱數"><button class="btn big" onclick="setOut(${d.id})">${saved==null?'儲存送出數量':'更新送出數量'}</button>`}
-function lateInboundEditor(d){return `<div class="ok" style="margin-top:10px">本站運送完成・待分館補簽。司機可先記錄圖書－分館送出箱數，分館稍後核對並簽名。</div>${driverCountRows(d)}<label for="i${d.id}"><b>圖書－分館送出箱數（司機已填數量）</b></label><input id="i${d.id}" type="number" min="0" step="1" inputmode="numeric" value="${d.inbound_final??''}" placeholder="請輸入圖書－分館送出箱數" style="width:100%"><button class="btn big" onclick="saveLateInbound(${d.id})">儲存圖書－分館送出箱數</button>`;}
+function driverCountRows(d){
+  return quantityGroupsMarkup((key,field)=>driverCountLine(
+    `<b>${field.label}</b><br><small>${field.help}</small>`,quantityDisplay(key,d[key+'_final'])));
+}
+function outboundEditor(d){if(!['WAITING_DRIVER','WAITING_SECRETARY','WAITING_BRANCH'].includes(d.status))return '';let saved=d.outbound_final;return `<p><b>其他隨車物品：</b>${itemText(d.id)}</p>${driverCountRows(d)}<label for="o${d.id}"><b>填寫送到分館的圖書箱數（圖書－倉庫送出，勿填冊數）</b></label><input id="o${d.id}" type="number" min="0" step="1" inputmode="numeric" class="driver-outbound-qty" value="${saved??''}" placeholder="圖書－倉庫送出箱數"><button class="btn big" onclick="setOut(${d.id})">${saved==null?'儲存送出數量':'更新送出數量'}</button>`}
+function lateInboundEditor(d){return `<div class="ok" style="margin-top:10px">本站運送完成・待分館補簽。司機可先記錄圖書－分館送出箱數，分館稍後核對並簽名。</div>${driverCountRows(d)}<label for="i${d.id}"><b>填寫分館交給司機的圖書箱數（圖書－分館送出，勿填冊數）</b></label><input id="i${d.id}" type="number" min="0" step="1" inputmode="numeric" value="${d.inbound_final??''}" placeholder="請輸入圖書－分館送出箱數" style="width:100%"><button class="btn big" onclick="saveLateInbound(${d.id})">儲存圖書－分館送出箱數</button>`;}
 async function saveLateInbound(id){try{const el=document.querySelector('#i'+id);if(!el||!/^\d+$/.test(el.value.trim()))throw new Error('請輸入非負整數箱數');await dapi('/api/driver/deliveries/'+id+'/inbound',{method:'PATCH',body:JSON.stringify({qty:Number(el.value)})});await load();alert('圖書－分館送出箱數已儲存，等待分館補簽確認')}catch(e){alert(e.message)}}
 const escapeText=v=>String(v??'').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
 function review(d){
   const proposal=d.document_correction;
   if(proposal){
-    const fields=[['document','公文－總館送出'],['document_return','公文－分館送出'],
-      ['outbound','圖書－倉庫送出（箱）'],['inbound','圖書－分館送出（箱）']];
-    const changes=fields.filter(([key])=>Object.hasOwn(proposal,key)).map(([key,label])=>
-      driverCountLine(label,(d[key+'_final']??'未填寫')+' → '+proposal[key])).join('');
+    const changes=Object.entries(deliveryQuantityFields).filter(([key])=>Object.hasOwn(proposal,key))
+      .map(([key,field])=>driverCountLine(field.label,quantityDisplay(key,d[key+'_final'])+
+        ' → '+quantityDisplay(key,proposal[key]))).join('');
     return `<hr>${driverCountRows(d)}
       <div class="notice"><b>數量更正待確認</b><br>配送日期：${escapeText(d.service_date)}
       ${changes}更正人：${escapeText(proposal.signer)}<br>原因：${escapeText(proposal.reason)}</div>
