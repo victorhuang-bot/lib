@@ -3287,6 +3287,11 @@ async def update_driver(req:Request,did:int):
     u=require_user(req,['ADMIN'])
     p=await req.json()
     vals={k:p[k] for k in ['name','active'] if k in p}
+    if 'active' in vals:
+        active=vals['active']
+        if type(active) not in (int,bool) or active not in (0,1):
+            raise HTTPException(400,'司機啟用狀態錯誤')
+        vals['active']=int(active)
     c=db()
     try:
         lock_driver_login(c,'driver:'+str(did))
