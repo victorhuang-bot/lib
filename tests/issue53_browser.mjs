@@ -5,6 +5,36 @@ import {chromium, devices} from 'playwright';
 const assets = new URL('../app/static/', import.meta.url);
 const source = name => readFileSync(new URL(name, assets), 'utf8');
 const quantities = {document: 15, document_return: 0, outbound: 33, inbound: 44};
+const itemCards = {
+  document: ['document','公文','rgb(121, 82, 163)','此處不要填圖書箱數','沒有公文，填0','received'],
+  outbound: ['book-box','圖書箱','rgb(22, 115, 74)','只填箱數，不是公文數量或書本冊數','沒有圖書箱，填0','received'],
+  document_return: ['document','公文','rgb(121, 82, 163)','此處不要填圖書箱數','沒有公文，填0','sent'],
+  inbound: ['book-box','圖書箱','rgb(22, 115, 74)','只填箱數，不是公文數量或書本冊數','沒有圖書箱，填0','sent']
+};
+
+async function assertItemCards(root, editableKeys=[], comparison=false) {
+  assert.equal(await root.locator('.quantity-card').count(),4);
+  for (const [key,[kind,title,color,prompt,zero,direction]] of Object.entries(itemCards)) {
+    const card=root.locator(`[data-quantity-key="${key}"]`);
+    assert.equal(await card.count(),1);
+    assert.equal(await card.getAttribute('data-item-kind'),kind);
+    const heading=card.locator('.quantity-item-heading');
+    assert.equal(await heading.locator('strong').textContent(),title);
+    assert.equal(await heading.evaluate(el=>getComputedStyle(el).color),color);
+    assert.equal(await heading.locator(`svg[data-item-icon="${kind}"]`).isVisible(),true);
+    if (!comparison) {
+      assert.equal(await card.evaluate(el=>el.closest('[data-direction]').dataset.direction),direction);
+    }
+    if (editableKeys.includes(key)) {
+      assert.equal(await card.getByRole('spinbutton').getAttribute('name'),key);
+      await card.getByText(prompt,{exact:false}).waitFor();
+      assert.equal((await card.locator('.quantity-zero').textContent()).trim(),zero);
+    } else {
+      assert.equal(await card.locator('.quantity-zero').count(),0);
+    }
+  }
+}
+
 mkdirSync('browser-artifacts',{recursive:true});
 const browser = await chromium.launch();
 try {
@@ -25,6 +55,8 @@ try {
     const submissions = [];
     const driverConfirmations = [];
     const officeSubmissions = [];
+    const driverEdits = [];
+    let driverEditing=false;
     await page.addInitScript(() => sessionStorage.setItem('driver_session_token', 'fixture'));
     const driverStop = {...delivery, route_code: '1', status: 'WAITING_DRIVER_RECONFIRM',
       document_return_final: 0, document_correction: {id: 41, reason: '匿名盤點更正', signer: '測試簽收人',
@@ -72,7 +104,14 @@ try {
           driverConfirmations.push(route.request().postDataJSON());
           return route.fulfill({json: {ok: true}});
         }
-        const rows = endpoint === 'today' && !driverConfirmations.length ? [driverStop] : [];
+        if(endpoint==='deliveries/1/outbound'||endpoint==='deliveries/1/inbound'){
+          driverEdits.push({endpoint,...route.request().postDataJSON()});
+          return route.fulfill({json:{ok:true}});
+        }
+        const rows = endpoint === 'today'
+          ? driverEditing?[{...driverStop,status:'WAITING_DRIVER',outbound_final:null}]:
+            !driverConfirmations.length?[driverStop]:[]
+          : [];
         return route.fulfill({json: endpoint === 'tomorrow-prefill' ? {service_date: '2026-12-05', rows} : rows});
       }
       if (path.startsWith('/static/') && /\.(css|js)$/.test(path)) {
@@ -105,7 +144,8 @@ try {
     delivery.row_version++;
     await page.getByRole('button', {name:'更新配送狀態'}).click();
     await page.locator('#out[readonly]').waitFor();
-    const geometry=await page.locator('.quantity-row').evaluateAll(rows=>rows.map(row=>row.getBoundingClientRect().top));
+    await assertItemCards(page.locator('#work .delivery-quantities'),['document','document_return','inbound']);
+    const geometry=await page.locator('#work .delivery-quantities .quantity-card').evaluateAll(rows=>rows.map(row=>row.getBoundingClientRect().top));
     if(profile==='iPhone 13')assert.equal(new Set(geometry).size,4);
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
     assert.equal(await page.locator('#sig').isVisible(),false);
@@ -113,12 +153,15 @@ try {
     delivery.row_version++;
     await page.evaluate(()=>load());
     await page.getByText('來源：總館預填，請核對。', {exact:false}).waitFor();
-    await page.getByText('請填箱數，勿填冊數',{exact:false}).first().waitFor();
+    await assertItemCards(page.locator('#work .delivery-quantities'),Object.keys(itemCards));
     assert.equal(await page.locator('#sig').isVisible(),false);
     assert.equal(await page.locator('#docReturn').inputValue(),'');
     await page.locator('[data-zero-for="docReturn"]').click();
     assert.equal(await page.locator('#docReturn').inputValue(),'0');
-    await page.locator('#inn').fill('');
+    assert.equal(await page.locator('#inn').inputValue(),'44');
+    await page.locator('[data-zero-for="inn"]').click();
+    assert.equal(await page.locator('#inn').inputValue(),'0');
+    assert.equal(await page.locator('#docReturn').inputValue(),'0');
     await page.locator('#inn').fill('44');
     await page.locator('#inn').fill('');
     async function review() {
@@ -130,6 +173,7 @@ try {
     const screenshot=state=>page.locator('#work').screenshot({path:`browser-artifacts/issue61-${size}-${state}.png`});
     await screenshot('quantities');
     await review();
+    await assertItemCards(page.locator('#quantityReview'),[],true);
     assert.equal(await page.locator('[data-review="document_return"]').textContent(),'0');
     assert.equal(await page.locator('[data-review="inbound"]').textContent(),'44 箱');
     await page.getByText('確認實際數量正確即可繼續。',{exact:false}).waitFor();
@@ -166,6 +210,7 @@ try {
     for (const [key, value] of Object.entries(quantities)) {
       await page.locator('#corrected-' + key).fill(String(value + 1));
     }
+    await assertItemCards(page.locator('#work .delivery-quantities'),Object.keys(itemCards));
     await page.locator('#reason').fill('匿名盤點更正');
     await screenshot('correction');
     await sign();
@@ -178,6 +223,8 @@ try {
     await page.goto('https://fixture.invalid/driver');
     const confirmCorrection = page.getByRole('button', {name: '確認更正・完成本站'});
     await confirmCorrection.waitFor();
+    await assertItemCards(page.locator('#list .delivery-quantities'));
+    await page.locator('#list .delivery-quantities').screenshot({path:`browser-artifacts/issue61-${size}-driver-review.png`});
     for (const [before, after] of [[15, 16], [0, 1], [33, 34], [44, 45]]) {
       const unit=before>=33?' 箱':'';
       await page.getByText(before + unit + ' → ' + after + unit, {exact: true}).waitFor();
@@ -185,8 +232,19 @@ try {
     await confirmCorrection.click();
     await confirmCorrection.waitFor({state: 'detached'});
     assert.deepEqual(driverConfirmations, [{document_correction_id: 41}]);
+    driverEditing=true;
+    await page.goto('https://fixture.invalid/driver');
+    await page.locator('#o1').waitFor();
+    await assertItemCards(page.locator('#list .delivery-quantities'),['outbound']);
+    await page.locator('[data-zero-for="o1"]').click();
+    await Promise.all([
+      page.waitForResponse(response=>response.url().endsWith('/api/driver/today')),
+      page.getByRole('button',{name:'儲存送出數量'}).click()
+    ]);
+    assert.deepEqual(driverEdits,[{endpoint:'deliveries/1/outbound',qty:0}]);
     await page.goto('https://fixture.invalid/office-fixture');
     await page.getByText('來源：管理者暫存，請核對。',{exact:false}).first().waitFor();
+    await assertItemCards(page.locator('#officeDriverFields .delivery-quantities'),Object.keys(itemCards));
     await page.locator('[data-zero-for="office-qty-inbound"]').click();
     await page.getByRole('button',{name:'送出並開放歷史補簽'}).click();
     await page.getByText('已開放分館簽收，後續由責任司機確認。').waitFor();

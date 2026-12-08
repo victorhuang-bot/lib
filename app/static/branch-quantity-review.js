@@ -12,11 +12,13 @@ function branchQuantityMarkup(correction=false, late=false) {
   <section id="quantityReview" class="quantity-review" hidden>
     <table>
       <caption>簽名前核對四項數量</caption>
-      <thead><tr><th scope="col">類別</th><th scope="col" class="received">↓ 我收到的</th><th scope="col" class="sent">↑ 我交出去的</th></tr></thead>
-      <tbody>
-        <tr><th scope="row">公文</th><td data-review="document"></td><td data-review="document_return"></td></tr>
-        <tr><th scope="row">圖書</th><td data-review="outbound"></td><td data-review="inbound"></td></tr>
-      </tbody>
+      <thead><tr>${deliveryQuantityGroups.map(group=>
+        `<th scope="col" class="quantity-review-direction quantity-${group.id}">${group.arrow} ${group.title}</th>`
+      ).join('')}</tr></thead>
+      <tbody>${[0,1].map(index=>`<tr>${deliveryQuantityGroups.map(group=>{
+        const key=group.fields[index];
+        return `<td>${quantityReadoutMarkup(key,`<strong data-review="${key}"></strong>`)}</td>`;
+      }).join('')}</tr>`).join('')}</tbody>
     </table>
     <p id="quantityReviewWarnings" class="quantity-warning" role="status"></p>
     <div class="toolbar">
