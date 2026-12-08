@@ -173,7 +173,7 @@ class DriverLoginCases:
                 json={'login_id':first,'pin':'0421'},headers={'CF-Connecting-IP':'192.0.2.102','X-Forwarded-For':'192.0.2.103'})
             self.assertEqual(blocked.status_code,429)
         with self.connection() as c:
-            keys=[row['scope_key'] for row in c.execute("SELECT scope_key FROM driver_login_limits WHERE scope_key LIKE 'source:%'").fetchall()]
+            keys=[row['scope_key'] for row in c.execute("SELECT scope_key FROM driver_login_limits WHERE scope_key LIKE ?",('source:%',)).fetchall()]
         self.assertEqual(keys,['source:shared-ingress'])
 
     def test_pin_sessions_preserve_cross_line_assignment_isolation(self):
