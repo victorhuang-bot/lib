@@ -1,10 +1,20 @@
 const driverWorkNav=document.createElement('nav');
 driverWorkNav.id='driverWorkNav';
 driverWorkNav.setAttribute('aria-label','配送日期');
-driverWorkNav.innerHTML=`<button type="button" class="btn alt" aria-pressed="true" data-driver-view="today">今日配送</button>
-  <button type="button" class="btn alt" aria-pressed="false" data-driver-view="tomorrow">填寫明日數量</button>`;
+driverWorkNav.innerHTML=`<button type="button" class="btn alt" aria-pressed="true" data-driver-view="today">今日配送 <span data-driver-date="today"></span></button>
+  <button type="button" class="btn alt" aria-pressed="false" data-driver-view="tomorrow">填寫明日數量 <span data-driver-date="tomorrow"></span></button>`;
 document.getElementById('routeSwitcher').before(driverWorkNav);
 let tomorrowLoading=false;
+function refreshDriverNavDates(){
+  const today=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Taipei',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date());
+  const parts=Object.fromEntries(today.map(p=>[p.type,p.value]));
+  const date=parts.year+'-'+parts.month+'-'+parts.day;
+  const next=new Date(Date.parse(date+'T00:00:00Z')+86400000).toISOString().slice(0,10);
+  driverWorkNav.querySelector('[data-driver-date="today"]').textContent=driverDateLabel(date);
+  driverWorkNav.querySelector('[data-driver-date="tomorrow"]').textContent=driverDateLabel(next);
+}
+refreshDriverNavDates();
+driverWorkNav.addEventListener('focusin',refreshDriverNavDates);
 
 driverWorkNav.addEventListener('click',async event=>{
   const button=event.target.closest('button[data-driver-view]');
@@ -16,7 +26,7 @@ driverWorkNav.addEventListener('click',async event=>{
   }
   if(view==='today'||tomorrowLoading)return;
   const panel=document.getElementById('tomorrowPrefill');
-  if(panel.querySelector('.driver-tomorrow-stop'))return;
+  // Always refresh target date when opening prefill.
   tomorrowLoading=true;
   panel.classList.remove('hidden');
   panel.textContent='載入明日配送…';
