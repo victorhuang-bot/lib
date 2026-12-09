@@ -15,6 +15,14 @@
 #unlock button{margin-top:10px}
 #driverLoginStatus:not(:empty){margin-top:12px;color:#a32222}
 #driverAccount:not(:empty){font-weight:700}
+
+#driverWorkNav { flex-direction:column; }
+#driverWorkNav button { flex:0 0 auto; width:100%; min-height:80px; font-size:1.5rem; font-weight:800; line-height:1.35; white-space:normal; padding:12px; color:white; background:#174EA6; }
+#driverWorkNav button[data-driver-view="tomorrow"] { background:#B45309; color:white; }
+#driverWorkNav button[aria-pressed="true"] { outline:3px solid currentColor; outline-offset:-6px; }
+#driverWorkNav button[aria-pressed="true"]::before { content:"✓ "; }
+.driver-date-reminder { background:#FFF4E5; color:#92400E; border:2px solid #B45309; border-radius:12px; padding:12px; margin-bottom:12px; font-size:1.25rem; font-weight:700; overflow-wrap:anywhere; }
+.driver-date-reminder strong { display:block; font-size:1.5rem; margin-bottom:8px; }
 </style></head><body data-driver-login="__DRIVER_LOGIN_ID__" data-driver-name="__DRIVER_NAME__">
 <main class="mobile"><div class="card"><h1 id="driverTitle">司機登入</h1>
 <div id="unlock">
@@ -179,13 +187,20 @@ async function load(){
   await loadRouteSigns();
 }
 
+
+function driverDateLabel(value){
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(String(value)))return String(value||'日期待確認');
+  const d=new Date(value+'T00:00:00+08:00');
+  return new Intl.DateTimeFormat('zh-TW',{timeZone:'Asia/Taipei',month:'numeric',day:'numeric',weekday:'long'}).format(d);
+}
+
 async function loadTomorrowPrefill(){
   const panel=document.getElementById('tomorrowPrefill');
   try{
     const data=await dapi('/api/driver/tomorrow-prefill');
     const rows=data.rows||[];
     panel.classList.remove('hidden');
-    panel.innerHTML='<div class="card"><h2>明日配送｜'+escapeText(data.service_date)+'</h2>'+
+    panel.innerHTML='<div class="card"><div class="driver-date-reminder" role="status"><strong>'+escapeText(driverDateLabel(data.service_date))+'</strong>您正在填寫 '+escapeText(driverDateLabel(data.service_date))+' 的配送箱數，不是今天的數量。</div>'+
       (rows.length?rows.map(d=>'<div class="driver-tomorrow-stop" style="border-top:1px solid #dce3eb;padding:12px 0">'+
         '<b>'+escapeText(d.route_code)+'線｜'+escapeText(d.branch_name)+'</b>'+
         driverQuantityFieldMarkup('outbound','tomorrowQty'+d.id,d.outbound_final)+
@@ -219,7 +234,7 @@ async function saveTomorrowQty(id){
       throw new Error('儲存後重新查詢的箱數不一致，請聯絡管理員確認，勿重複輸入');
     }
     await loadTomorrowPrefill();
-    alert('明日箱數已儲存並重新查詢確認，隔天將自動帶入當日配送');
+    alert(driverDateLabel(saved.service_date)+' 箱數已儲存並重新查詢確認');
   }catch(e){
     alert('明日預填尚未完成確認：'+(e.message||'請稍後再試'));
   }finally{
