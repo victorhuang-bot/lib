@@ -23,6 +23,19 @@
 #driverWorkNav button[aria-pressed="true"]::before { content:"✓ "; }
 .driver-date-reminder { background:#FFF4E5; color:#92400E; border:2px solid #B45309; border-radius:12px; padding:12px; margin-bottom:12px; font-size:1.25rem; font-weight:700; overflow-wrap:anywhere; }
 .driver-date-reminder strong { display:block; font-size:1.5rem; margin-bottom:8px; }
+#driverWorkNav [data-driver-date]{display:block;font-size:1.1rem;white-space:nowrap}
+.driver-task-top,.driver-task-bottom{display:grid;gap:8px;margin:10px 0;grid-template-columns:repeat(3,minmax(0,1fr))}
+.driver-task-bottom{grid-template-columns:repeat(2,minmax(0,1fr))}
+#routeSwitcher :is(.driver-task-top,.driver-task-bottom) button{font-size:1.25rem;font-weight:800;min-height:64px;white-space:normal;overflow-wrap:anywhere;padding:10px 4px;color:white}
+#routeSwitcher .driver-task-bottom button{font-size:1.5rem;min-height:76px}
+.task-all{background:#344054!important}.task-home{background:#174EA6!important}.task-refresh{background:#16803C!important}.task-support{background:#7939A8!important}.task-claim{background:#B45309!important}
+#routeSwitcher button[aria-pressed="true"]{outline:3px solid white;outline-offset:-5px}
+#claimPicker{box-sizing:border-box;width:min(94vw,540px);max-height:85dvh;overflow:auto;border:0;border-radius:16px;padding:16px;color:#17212e;background:white}
+#claimPicker::backdrop{background:#0008}
+#claimPicker .claim-card{display:block;width:100%;min-height:64px;margin:8px 0;padding:12px;border:0;border-radius:10px;color:white;font-size:1.4rem;font-weight:700;white-space:pre-line;text-align:center;overflow-wrap:anywhere}
+#claimPicker .claim-routes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+#claimPicker p{font-size:1.15rem;overflow-wrap:anywhere}
+#claimPicker button:disabled{opacity:.55}
 </style></head><body data-driver-login="__DRIVER_LOGIN_ID__" data-driver-name="__DRIVER_NAME__">
 <main class="mobile"><div class="card"><h1 id="driverTitle">司機登入</h1>
 <div id="unlock">
@@ -152,20 +165,54 @@ driverLogout.addEventListener('click',async ()=>{
   }catch(e){msg.textContent=e.message}
 });
 
+let claimPickerBusy=false;
 async function showClaimPicker(){
-  try{
-    const rows=await dapi('/api/driver/claim-options');
-    if(!rows.length){alert('今日沒有符合自主接手條件的站點。已完成、配送中、總館已簽核或已由其他支援司機接手的站點不會列出。若仍需交接，請總館秘書指派。');return}
-    const routes=[...new Set(rows.map(x=>x.route_code))];
-    const rc=prompt('請輸入要接手的路線：\\n'+routes.map(x=>x+' 線').join('、'),routes[0]);if(rc===null)return;
-    const stops=rows.filter(x=>String(x.route_code)===rc.trim());
-    if(!stops.length)throw new Error('沒有此路線或可接手站點');
-    const choice=prompt('從哪個分館開始接手？輸入編號：\\n'+stops.map((x,i)=>(i+1)+'. '+x.branch_name+'（目前：'+(x.current_driver_name||'未指派')+'）').join('\\n'),'1');
-    if(choice===null)return;const stop=stops[Number(choice)-1];if(!stop)throw new Error('分館編號錯誤');
-    if(!confirm('確認從 '+stop.branch_name+' 開始接手 '+rc+' 線後續可接手站點？\\n已開始、已完成或其他支援司機已接手的站點會自動略過。'))return;
-    const r=await dapi('/api/driver/claim-stations',{method:'POST',body:JSON.stringify({daily_route_id:stop.daily_route_id,start_delivery_id:stop.delivery_id})});
-    alert('成功接手 '+r.reassigned+' 站');selectedRoute=rc.trim();await load()
-  }catch(e){alert(e.message)}
+ if(claimPickerBusy||document.getElementById('claimPicker'))return;
+ claimPickerBusy=true;
+ try{
+  const rows=await dapi('/api/driver/claim-options');
+  if(!rows.length){alert('今日沒有符合自主接手條件的站點，若仍需交接請總館秘書指派。');return}
+  const colors={'1':'#174EA6','2':'#16803C','3':'#B45309','4':'#7939A8','5':'#B42332','6':'#087E8B'};
+  const dialog=document.createElement('dialog');dialog.id='claimPicker';dialog.setAttribute('aria-label','自主接手');
+  document.body.append(dialog);
+  let submitting=false;
+  const close=()=>{if(!submitting)dialog.close()};
+  dialog.addEventListener('close',()=>dialog.remove(),{once:true});
+  dialog.addEventListener('cancel',e=>{if(submitting)e.preventDefault()});
+  function button(label,fn,color){const b=document.createElement('button');b.type='button';b.className='claim-card';b.textContent=label;if(color)b.style.background=color;b.addEventListener('click',fn);return b}
+  function heading(label){dialog.replaceChildren();const h=document.createElement('h2');h.textContent=label;dialog.append(h)}
+  function chooseRoute(){
+   heading('選擇接手路線');
+   const grid=document.createElement('div');grid.className='claim-routes';
+   for(const code of [...new Set(rows.map(x=>String(x.route_code)))])grid.append(button(code+' 線',()=>chooseStop(code),colors[code]||'#344054'));
+   dialog.append(grid,button('取消',close,'#475467'));
+  }
+  function chooseStop(code){
+   heading('第 '+code+' 線｜選擇起始分館');
+   const stops=rows.filter(x=>String(x.route_code)===code);
+   stops.forEach((stop,i)=>dialog.append(button((i+1)+'. '+stop.branch_name+'\n目前：'+(stop.current_driver_name||'未指派'),()=>reviewClaim(code,stops,i),colors[code]||'#344054')));
+   dialog.append(button('返回路線',chooseRoute,'#475467'),button('取消',close,'#475467'));
+  }
+  function reviewClaim(code,stops,i){
+   heading('確認接手');
+   const stop=stops[i],p=document.createElement('p');
+   p.textContent=driverDateLabel(stop.service_date||new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Taipei',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date()))+'｜第 '+code+' 線｜從 '+stop.branch_name+' 開始。預計 '+(stops.length-i)+' 站；已開始、完成或其他支援司機已接手的站點會略過，以伺服器結果為準。';
+   const list=document.createElement('p');list.textContent=stops.slice(i).map(x=>x.branch_name).join('、');
+   const error=document.createElement('p');error.setAttribute('role','alert');
+   const confirmButton=button('確認接手',async()=>{
+    if(submitting)return;submitting=true;
+    dialog.querySelectorAll('button').forEach(b=>b.disabled=true);
+    try{
+     const result=await dapi('/api/driver/claim-stations',{method:'POST',body:JSON.stringify({daily_route_id:stop.daily_route_id,start_delivery_id:stop.delivery_id})});
+     submitting=false;dialog.close();alert('成功接手 '+result.reassigned+' 站');selectedRoute=code;taskFilter='all';await load();
+    }catch(e){error.textContent=e.message;if(!dialog.isConnected)alert(e.message)}
+    finally{submitting=false;dialog.querySelectorAll('button').forEach(b=>b.disabled=false)}
+   },colors[code]||'#344054');
+   dialog.append(p,list,error,confirmButton,button('返回分館',()=>chooseStop(code),'#475467'),button('取消',close,'#475467'));
+  }
+  chooseRoute();dialog.showModal();
+ }catch(e){document.getElementById('claimPicker')?.remove();alert(e.message)}
+ finally{claimPickerBusy=false}
 }
 async function load(){
   let [x,hn,its,rs]=await Promise.all([
@@ -247,15 +294,19 @@ function driverRouteCodes(){
     .sort((a,b)=>a.localeCompare(b,undefined,{numeric:true}));
 }
 function renderRouteSwitcher(routes){
-  const filters=[['all','全部'],['home','本線'],['support','跨線支援']];
   routeSwitcher.innerHTML=`<div class="card">
     <h2>配送任務</h2>
-    <div class="route-controls" aria-label="任務類型">${filters.map(([value,label])=>
-      `<button class="btn alt" aria-pressed="${taskFilter===value}" onclick="filterDriverTasks('${value}')">${label}</button>`).join('')}</div>
+    <div class="driver-task-top" aria-label="任務類型">
+      <button class="btn task-all" aria-pressed="${taskFilter==='all'}" onclick="filterDriverTasks('all')">全部</button>
+      <button class="btn task-home" aria-pressed="${taskFilter==='home'}" onclick="filterDriverTasks('home')">本線</button>
+      <button class="btn task-refresh" onclick="load()">更新任務</button>
+    </div>
     <div class="route-controls" aria-label="篩選路線">${routes.map((code,index)=>
       `<button class="btn alt" aria-pressed="${selectedRoute===code}" onclick="selectDriverRoute(${index})">${routeIdentity(code)}</button>`).join('')}</div>
-    <div class="route-controls"><button class="btn alt" onclick="load()">更新任務</button>
-    <button class="btn alt" onclick="showClaimPicker()">自主接手</button></div>
+    <div class="driver-task-bottom">
+      <button class="btn task-support" aria-pressed="${taskFilter==='support'}" onclick="filterDriverTasks('support')">跨線支援</button>
+      <button class="btn task-claim" onclick="showClaimPicker()">自主接手</button>
+    </div>
   </div>`;
 }
 
