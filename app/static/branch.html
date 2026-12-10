@@ -19,6 +19,10 @@
 @media(min-width:800px){#branchHistory .history-mobile{display:none}#branchHistory .history-desktop{display:block;overflow-x:auto}}
 .signer-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:10px 0}.signer-row input{flex:1;min-width:120px;max-width:100%}#branchSigners{margin-top:18px}
 .signing-identity select{display:block;width:100%;max-width:100%;min-width:0;min-height:44px;font-size:16px;box-sizing:border-box}.signing-identity button{min-height:44px;margin:4px 0;max-width:100%}.signing-identity p{overflow-wrap:anywhere}
+.branch-correct-action{background:#B45309!important;color:white!important;font-size:1.25rem!important;font-weight:800;min-height:52px;white-space:normal;max-width:100%}
+#work .branch-correct-action{width:100%;margin:10px 0}
+.branch-swap-tools{padding:12px;border:1px solid #B45309;border-radius:12px;margin:12px 0}
+.branch-swap-tools button{display:block;width:100%;min-height:48px;margin:8px 0;white-space:normal;font-size:1.1rem}
 </style></head><body data-branch-token="__BRANCH_TOKEN__">
 <main class="mobile"><div class="card"><h1 id="loginTitle">分館簽收</h1><p id="missingBranch" class="hidden">請使用所屬分館專屬網址或掃描固定 QR Code。若無網址，請聯絡管理員。</p><div id="verify" class="hidden"><h2 id="qrBranchName">__BRANCH_NAME__</h2><p class="muted">請輸入 4 位分館驗證碼</p><input id="pin" type="password" inputmode="numeric" maxlength="4" placeholder="○ ○ ○ ○" style="width:100%;font-size:26px;text-align:center"><button class="btn big" style="margin-top:10px" onclick="verifyBranch()">確認</button></div><div id="work" class="hidden"></div><section id="branchSigners" class="hidden" aria-label="常用簽收人員"><h2>常用簽收人員</h2><p class="muted">僅管理本站名單，姓名修改或停用不會更改歷史簽收紀錄。手寫簽名仍須由實際簽收人完成。</p><form onsubmit="addBranchSigner(event)"><label for="newBranchSigner">新增姓名</label><input id="newBranchSigner" maxlength="80" required autocomplete="off"><button class="btn" type="submit">新增</button></form><p><label><input id="showInactiveSigners" type="checkbox" onchange="loadBranchSigners()"> 同時查看已停用人員</label> <button class="btn alt" type="button" onclick="loadBranchSigners()">重新載入名單</button></p><div id="branchSignerMessage" role="status" aria-live="polite"></div><div id="branchSignerList"></div></section><section id="branchHistory" class="hidden" aria-label="本站配送歷史紀錄"><h2>本站配送紀錄</h2><div class="history-tools"><label>月份 <select id="branchHistoryMonth" onchange="loadBranchHistory()"></select></label><label><input type="checkbox" id="branchHistoryPending" onchange="loadBranchHistory()"> 只看待補簽</label></div><div id="branchHistoryBody" aria-live="polite"></div></section><div id="msg"></div></div></main><script src="/static/common.js"></script><script src="/static/route-identity.js"></script><script src="/static/delivery-quantities.js"></script><script src="/static/branch-signers.js"></script><script src="/static/branch-signing-identity.js"></script><script src="/static/branch-history-signatures.js"></script><script src="/static/branch-quantity-review.js"></script><script>
 function fmtDateTime(v){
@@ -136,7 +140,7 @@ async function load(){
       <p><b>配送日期：${data.service_date}</b></p>
       <div class="${signed?'ok':'notice'}">${signed?'<b>分館簽名已送出</b><br>':''}目前狀態：${statusText(data.status)}</div>
       ${data.document_corrections_pending?'<p>數量更正已送出，待司機確認。</p>':''}
-      ${data.can_correct_document?'<button class="btn alt" onclick="renderDocumentCorrection()">更正配送數量</button>':''}
+      ${data.can_correct_document?'<p>已簽名仍可自行更正四項數量，重新簽名後由司機確認。</p><button class="btn branch-correct-action" onclick="renderDocumentCorrection()">更正公文／圖書箱數</button>':''}
       ${signed?`<p>簽收人：${branchHistoryEscape(data.correction_signer_name||data.signer_name||'—')}</p>
         <p>實際簽收時間：${fmtDateTime(data.receipt_at||data.branch_signed_at)}</p>`:''}`;
   }
@@ -173,7 +177,7 @@ async function loadBranchHistory(){
     const qty=r=>fields.map(([k,label])=>'<div><small>'+label+'</small><strong>'+count(r[k])+'</strong></div>').join('');
     const info=r=>'<div class="muted">路線：'+branchHistoryEscape(r.route_code)+' 線｜司機：'+branchHistoryEscape(r.driver_name||'—')+'</div><div class="muted">簽收人：'+branchHistoryEscape(r.correction_signer_name||r.signer_name||'—')+'｜簽收時間：'+branchHistoryEscape(fmtDateTime(r.receipt_at||r.corrected_at||r.branch_signed_at))+'</div>';
     const signatures=r=>r.has_signatures?'<button class="btn alt" type="button" onclick="viewBranchSignatures('+Number(r.id)+')">查看簽名</button>':'';
-    const documentCorrection=r=>r.can_correct_document?'<button class="btn alt" onclick="openHistoryDocumentCorrection('+Number(r.id)+')">更正配送數量</button>':'';
+    const documentCorrection=r=>r.can_correct_document?'<button class="btn branch-correct-action" onclick="openHistoryDocumentCorrection('+Number(r.id)+')">更正公文／圖書箱數</button>':'';
     const cards=x.records.map(r=>'<article class="history-card"><h3>'+branchHistoryEscape(r.service_date)+'｜'+branchHistoryEscape(branchHistoryStatus(r))+'</h3>'+info(r)+'<div class="history-four">'+qty(r)+'</div>'+signatures(r)+documentCorrection(r)+(r.late_pending?'<button class="btn alt" onclick="selectBranchTask('+Number(r.id)+')">前往補簽</button>':'')+'</article>').join('');
     const table='<table><thead><tr><th>日期</th><th>路線</th><th>狀態</th>'+fields.map(([k,label])=>'<th>'+label+'</th>').join('')+'<th>簽收人</th><th>簽收時間</th><th>操作</th></tr></thead><tbody>'+x.records.map(r=>'<tr><td>'+branchHistoryEscape(r.service_date)+'</td><td>'+branchHistoryEscape(r.route_code)+'</td><td>'+branchHistoryEscape(branchHistoryStatus(r))+'</td>'+fields.map(([k])=>'<td>'+count(r[k])+'</td>').join('')+'<td>'+branchHistoryEscape(r.correction_signer_name||r.signer_name||'—')+'</td><td>'+branchHistoryEscape(fmtDateTime(r.receipt_at||r.corrected_at||r.branch_signed_at))+'</td><td>'+signatures(r)+documentCorrection(r)+(r.late_pending?'<button class="btn alt" onclick="selectBranchTask('+Number(r.id)+')">補簽</button>':'—')+'</td></tr>').join('')+'</tbody></table>';
     host.innerHTML='<p class="muted">共 '+x.total+' 筆配送紀錄</p><div class="history-mobile">'+cards+'</div><div class="history-desktop">'+table+'</div>';
@@ -220,12 +224,23 @@ function readBranchQuantities(fields){
   }
   return quantities;
 }
+function swapBranchCorrection(a,b){
+  const x=document.getElementById('corrected-'+a),y=document.getElementById('corrected-'+b);
+  if(!x||!y||!x.reportValidity()||!y.reportValidity())return;
+  const first=x.value===''?data[a+'_final']:x.valueAsNumber;
+  const second=y.value===''?data[b+'_final']:y.valueAsNumber;
+  if(first==null||second==null){alert('請先確認兩項實際數量，未填不能直接互換。');return;}
+  if(!confirm('確認互換？公文 '+first+' → '+second+'；圖書箱 '+second+' → '+first+'。互換後仍須核對並重新簽名。'))return;
+  x.value=String(second);y.value=String(first);
+  x.dispatchEvent(new Event('input',{bubbles:true}));y.dispatchEvent(new Event('input',{bubbles:true}));
+}
 function renderDocumentCorrection(){
   const draft=data.office_quantity_draft;
   const driverNote=data.correction?.status==='PENDING'?data.correction.driver_note:'';
   work.innerHTML=`<h2>${routeIdentity(data.route_code)} 更正配送數量</h2><p>配送日期：${data.service_date}｜留白沿用目前數量。</p>
     ${draft?'<p class="notice">總館已提供建議更正數量，請先核對實際收送，再重新簽名。</p>':''}
     ${driverNote?`<p class="notice">司機更正要求：${branchHistoryEscape(driverNote)}</p>`:''}
+    <div class="branch-swap-tools"><p>公文與圖書箱數填反？可先互換，再核對四項數量。</p><button type="button" class="btn alt" onclick="swapBranchCorrection('document','outbound')">互換收到的公文／圖書箱數</button><button type="button" class="btn alt" onclick="swapBranchCorrection('document_return','inbound')">互換交給司機的公文／圖書箱數</button></div>
     ${branchQuantityMarkup(true)}
     <label>更正原因<textarea id="reason">${branchHistoryEscape(draft?.reason||'')}</textarea></label>
     <div id="branchSigningStep" hidden>
