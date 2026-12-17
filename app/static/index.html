@@ -661,7 +661,7 @@ async function loadSignStatus(){
   routeReportTitle.textContent=`${d} 路線總表 / 三方簽核`;
   routeReportReadonlyHint.textContent=locked?'日報已鎖定，原始資料維持唯讀。':isFuture?'未來配送日尚不可簽核。':amending?'數量更正後須重新複核、簽名並鎖定日報。':isToday?'今日資料可依既有流程簽核；查看原始資料仍為唯讀。':'歷史配送日可補簽未完成的總館簽核；原始資料維持唯讀。';
   routeSignStatus.innerHTML='<table style="min-width:1180px;table-layout:auto"><tr><th>路線</th><th>司機</th><th>運送完成</th><th>分館簽收</th><th>待補</th><th>行政結案</th><th>公文－總館送出</th><th>公文－分館送出</th><th>圖書－倉庫送出</th><th>圖書－分館送出</th><th>司機簽名</th><th>總館簽核</th><th style="min-width:250px">操作</th></tr>'+
-    visible.map(r=>`<tr><td>${r.code}線</td><td>${r.driver_name||'—'}</td><td>${r.completed}/${r.total}</td><td>${r.branch_signed||0}/${r.total}</td><td>${r.late_pending||0}</td><td>${r.admin_closed||0}</td><td>${r.document_total||0}${r.document_corrections_pending?'<br>數量更正待確認 '+r.document_corrections_pending+' 筆':''}</td><td>${r.document_return_total||0}</td><td>${r.outbound_total||0}</td><td>${r.inbound_total||0}</td><td>${r.driver_signed_at?`✅ ${fmtDateTime(r.driver_signed_at)}`:'—'}</td><td>${r.secretary_signed_at?`✅ ${fmtDateTime(r.secretary_signed_at)}`:'—'}</td><td style="min-width:250px"><button class="btn alt small" style="width:100%" onclick="viewRouteSummary(${r.id},true)">查看原始分館／簽名</button>${canApprove&&r.can_office_sign?`<button class="btn small" style="width:100%;margin-top:8px" onclick="openOfficeRouteSign(${r.id})">${isToday?'總館路線簽核':'總館補簽'}</button>`:canApprove&&!r.secretary_signed_at&&r.office_sign_block_reason?`<div class="muted">${escapeDriverText(r.office_sign_block_reason)}</div>`:''} </td></tr>`).join('')+'</table>';
+    visible.map(r=>`<tr><td>${r.code}線</td><td>${r.driver_name||'—'}</td><td>${r.completed}/${r.total}</td><td>${r.branch_signed||0}/${r.total}${r.office_quantity_drafts_pending?'<br>待分館更正 '+r.office_quantity_drafts_pending+' 筆':''}</td><td>${r.late_pending||0}</td><td>${r.admin_closed||0}</td><td>${r.document_total||0}${r.document_corrections_pending?'<br>數量更正待確認 '+r.document_corrections_pending+' 筆':''}</td><td>${r.document_return_total||0}</td><td>${r.outbound_total||0}</td><td>${r.inbound_total||0}</td><td>${r.driver_signed_at?`✅ ${fmtDateTime(r.driver_signed_at)}`:'—'}</td><td>${r.secretary_signed_at?`✅ ${fmtDateTime(r.secretary_signed_at)}`:'—'}</td><td style="min-width:250px"><button class="btn alt small" style="width:100%" onclick="viewRouteSummary(${r.id},true)">查看原始分館／簽名</button>${canApprove&&r.can_office_sign?`<button class="btn small" style="width:100%;margin-top:8px" onclick="openOfficeRouteSign(${r.id})">${isToday?'總館路線簽核':'總館補簽'}</button>`:canApprove&&!r.secretary_signed_at&&r.office_sign_block_reason?`<div class="muted">${escapeDriverText(r.office_sign_block_reason)}</div>`:''} </td></tr>`).join('')+'</table>';
   if(!visible.length)routeSignStatus.innerHTML='<p class="muted">所選條件沒有路線紀錄。</p>';
   const unsigned=active.filter(r=>!r.secretary_signed_at&&!r.secretary_signature);
   const awaitingDriver=unsigned.filter(r=>r.status!=='DRIVER_SIGNED');
@@ -721,7 +721,7 @@ async function viewRouteSummary(id,readonly=true){
     routeDetailHost.innerHTML=`<div class="card" style="margin-top:12px">
       <div class="row" style="justify-content:space-between"><div><h3>${r.service_date}｜${r.code}線｜${r.driver_name||'—'}｜原始簽收明細</h3><div class="muted">歷史檢視為唯讀；所有修改應走協助修正／更正／行政結案流程。</div></div><div class="row"><button class="btn" onclick="downloadRoutePng(${id})">下載本路線 PNG</button><button class="btn alt small" onclick="routeDetailHost.innerHTML=''">關閉</button></div></div>
       <div style="overflow:auto"><table><tr><th>分館</th><th>狀態</th><th>公文－總館送出</th><th>公文－分館送出</th><th>圖書－倉庫送出</th><th>圖書－分館送出</th><th>備註</th><th>實際簽收時間</th><th>系統簽名時間</th><th>簽收人</th><th>分館簽名</th></tr>
-      ${x.stops.map(s=>`<tr><td>${s.branch_name}<br><span class="muted">${s.branch_code}</span></td><td>${s.document_corrections_pending?'數量更正待確認':s.late_signed?'補簽完成 ✓':(s.status==='ADMIN_CLOSED'?'管理者結案／未取得分館簽名':statusText(s.status))}${s.admin_close_reason?`<br><span class="muted">${s.admin_close_reason}</span>`:''}</td><td>${s.document_final??'—'}</td><td>${s.document_return_final??'—'}</td><td>${s.outbound_final??'—'}</td><td>${s.inbound_final??'—'}</td><td>${s.note_final||'—'}</td><td>${fmtDateTime(s.receipt_at)}</td><td>${fmtDateTime(s.corrected_at||s.branch_signed_at)}</td><td>${s.correction_signer_name||s.signer_name||'—'}</td><td>${(s.correction_signature||s.branch_signature)?`<img src="${s.correction_signature||s.branch_signature}" style="max-width:150px;max-height:65px;border:1px solid #ddd">`:'—'}</td></tr>`).join('')}
+      ${x.stops.map(s=>`<tr><td>${s.branch_name}<br><span class="muted">${s.branch_code}</span></td><td>${s.document_corrections_pending?'數量更正待確認':s.late_signed?'補簽完成 ✓':(s.status==='ADMIN_CLOSED'?'管理者結案／未取得分館簽名':statusText(s.status))}${s.admin_close_reason?`<br><span class="muted">${s.admin_close_reason}</span>`:''}${officeQuantityDraftButton(s,'report',id)}</td><td>${s.document_final??'—'}</td><td>${s.document_return_final??'—'}</td><td>${s.outbound_final??'—'}</td><td>${s.inbound_final??'—'}</td><td>${s.note_final||'—'}</td><td>${fmtDateTime(s.receipt_at)}</td><td>${fmtDateTime(s.corrected_at||s.branch_signed_at)}</td><td>${s.correction_signer_name||s.signer_name||'—'}</td><td>${(s.correction_signature||s.branch_signature)?`<img src="${s.correction_signature||s.branch_signature}" style="max-width:150px;max-height:65px;border:1px solid #ddd">`:'—'}</td></tr>`).join('')}
       <tr><th>本線總計</th><th></th><th>${t.document}</th><th>${t.document_return}</th><th>${t.outbound}</th><th>${t.inbound}</th><th colspan="6"></th></tr></table></div>
       <div class="grid" style="grid-template-columns:1fr 1fr;margin-top:16px">
         <div>${driverSignaturesHtml(x)}${r.driver_signature?`<h4>舊版司機路線簽名</h4><img src="${r.driver_signature}" style="max-width:320px;max-height:100px;border:1px solid #ddd"><div class="muted">${r.driver_signed_at||''}</div>`:''}</div>
@@ -1079,7 +1079,7 @@ async function viewHistoryRoute(id){
     const x=await api('/api/routes/'+id+'/signed-summary'),r=x.route,t=x.totals;
     historyDetail.innerHTML=`<div class="card"><div class="row" style="justify-content:space-between"><div><h3>${r.service_date}｜${r.code}線｜原始分館 / 簽名</h3><div class="muted">唯讀檢視</div></div><button class="btn alt small" onclick="historyDetail.innerHTML=''">關閉</button></div>
     <div style="overflow:auto"><table><tr><th>分館</th><th>狀態</th><th>公文－總館送出</th><th>公文－分館送出</th><th>圖書－倉庫送出</th><th>圖書－分館送出</th><th>實際簽收</th><th>系統簽名</th><th>簽收人</th><th>簽名</th></tr>
-    ${x.stops.map(s=>`<tr><td>${s.branch_name}<br><span class="muted">${s.branch_code}</span></td><td>${s.document_corrections_pending?'數量更正待確認':s.late_signed?'補簽完成 ✓':(s.status==='ADMIN_CLOSED'?'管理者結案／未取得分館簽名':statusText(s.status))}</td><td>${s.document_final??'—'}</td><td>${s.document_return_final??'—'}</td><td>${s.outbound_final??'—'}</td><td>${s.inbound_final??'—'}</td><td>${fmtDateTime(s.receipt_at)}</td><td>${fmtDateTime(s.corrected_at||s.branch_signed_at)}</td><td>${s.correction_signer_name||s.signer_name||'—'}</td><td>${(s.correction_signature||s.branch_signature)?`<img src="${s.correction_signature||s.branch_signature}" style="max-width:140px;max-height:60px;border:1px solid #ddd">`:'—'}</td></tr>`).join('')}</table></div>
+    ${x.stops.map(s=>`<tr><td>${s.branch_name}<br><span class="muted">${s.branch_code}</span></td><td>${s.document_corrections_pending?'數量更正待確認':s.late_signed?'補簽完成 ✓':(s.status==='ADMIN_CLOSED'?'管理者結案／未取得分館簽名':statusText(s.status))}${officeQuantityDraftButton(s,'route',id)}</td><td>${s.document_final??'—'}</td><td>${s.document_return_final??'—'}</td><td>${s.outbound_final??'—'}</td><td>${s.inbound_final??'—'}</td><td>${fmtDateTime(s.receipt_at)}</td><td>${fmtDateTime(s.corrected_at||s.branch_signed_at)}</td><td>${s.correction_signer_name||s.signer_name||'—'}</td><td>${(s.correction_signature||s.branch_signature)?`<img src="${s.correction_signature||s.branch_signature}" style="max-width:140px;max-height:60px;border:1px solid #ddd">`:'—'}</td></tr>`).join('')}</table></div>
     <div class="grid" style="grid-template-columns:1fr 1fr"><div>${driverSignaturesHtml(x)}<h4>舊版路線簽名</h4>${r.driver_signature?`<img src="${r.driver_signature}" style="max-width:300px;max-height:90px">`:'—'}<div class="muted">${r.driver_signed_at||''}</div></div><div><h4>總館簽核</h4>${r.secretary_signature?`<img src="${r.secretary_signature}" style="max-width:300px;max-height:90px">`:'—'}<div class="muted">${r.secretary_signed_at||''}</div></div></div></div>`;
   }catch(e){alert(e.message)}
 }
@@ -1103,7 +1103,13 @@ async function viewHistoryReceipt(id){
     const documentActions={BRANCH_DOCUMENT_PROPOSED:'分館重新簽名送出更正',DRIVER_DOCUMENT_CONFIRMED:'司機確認更正'};
     const documentAudits=(x.audit||[]).filter(a=>documentActions[a.action]).map(a=>{
       const before=JSON.parse(a.before_json),after=JSON.parse(a.after_json);
-      return `<tr><td>${fmtDateTime(a.created_at)}</td><td>${after.first_signature?'分館簽收時更正':documentActions[a.action]}</td><td>${before.document??'未填寫'} → ${after.document} 件</td><td>${escapeDriverText(after.signer||(a.actor_id?'司機 #'+a.actor_id:'—'))}</td><td>${escapeDriverText(a.reason||'—')}</td></tr>`;
+      const changes=officeDraftFields.filter(([k])=>Object.hasOwn(after,k)&&before[k]!==after[k]).map(([k,label])=>label+'：'+(before[k]??'未填')+' → '+after[k]).join('；');
+      return `<tr><td>${fmtDateTime(a.created_at)}</td><td>${after.first_signature?'分館簽收時更正':documentActions[a.action]}</td><td>${escapeDriverText(changes||'—')}</td><td>${escapeDriverText(after.signer||(a.actor_id?'司機 #'+a.actor_id:'—'))}</td><td>${escapeDriverText(a.reason||'—')}</td></tr>`;
+    }).join('');
+    const draftAudits=(x.audit||[]).filter(a=>['OFFICE_QUANTITY_CORRECTION_DRAFT','OFFICE_QUANTITY_CORRECTION_CANCELLED'].includes(a.action)).map(a=>{
+      const before=JSON.parse(a.before_json||'{}'),after=JSON.parse(a.after_json||'{}');
+      const changes=officeDraftFields.filter(([k])=>Object.hasOwn(after.quantities||{},k)).map(([k,label])=>label+'：'+(before.quantities?.[k]??'未填')+' → '+after.quantities[k]).join('；');
+      return `<tr><td>${fmtDateTime(a.created_at)}</td><td>${a.action==='OFFICE_QUANTITY_CORRECTION_CANCELLED'?'撤回建議':'代提更正'}</td><td>${escapeDriverText(changes||'—')}</td><td>${escapeDriverText(a.role||a.actor_type)} #${escapeDriverText(a.actor_id)}</td><td>${escapeDriverText(a.reason||'—')}</td></tr>`;
     }).join('');
     const officeEvidence=(x.office_audit||[]).map(event=>{
       const archived=event.before_json?JSON.parse(event.before_json):null;
@@ -1114,13 +1120,54 @@ async function viewHistoryReceipt(id){
         ?`<img alt="封存簽名" src="${signature}" style="max-width:200px;max-height:80px">`:'';
       return `<li>${fmtDateTime(event.created_at)}｜${document}${label}${archived?.secretary_signed_at?'｜原簽署時間 '+escapeDriverText(fmtDateTime(archived.secretary_signed_at)):''}${image}</li>`;
     }).join('');
-    historyDetail.innerHTML=`<div class="card"><div class="row" style="justify-content:space-between"><div><h3>${d.service_date}｜${d.route_code}線｜${d.branch_name}｜原始資料</h3><div class="muted">唯讀檢視；Audit Log 同步保留。</div></div><button class="btn alt small" onclick="historyDetail.innerHTML=''">關閉</button></div>
+    historyDetail.innerHTML=`<div class="card"><div class="row" style="justify-content:space-between"><div><h3>${d.service_date}｜${d.route_code}線｜${d.branch_name}｜原始資料</h3><div class="muted">原始簽收唯讀；Audit Log 同步保留。</div></div><div class="row">${officeQuantityDraftButton(d,'receipt',id)}<button class="btn alt small" onclick="historyDetail.innerHTML=''">關閉</button></div></div>
     <div class="grid"><div><b>狀態</b><div>${d.status==='ADMIN_CLOSED'?'管理者結案／未取得分館簽名':statusText(d.status)}</div></div><div><b>司機</b><div>${d.driver_name||'—'}</div></div><div><b>公文－總館送出 / 收回</b><div>${d.document_final??'—'} / ${d.document_return_final??'—'}</div></div><div><b>圖書－倉庫送出 / 收回</b><div>${d.outbound_final??'—'} / ${d.inbound_final??'—'}</div></div><div><b>隨車物品</b><div>${items}</div></div><div><b>備註</b><div>${d.note_final||'—'}</div></div><div><b>實際簽收時間</b><div>${fmtDateTime(d.receipt_at)}</div></div><div><b>系統分館簽名時間</b><div>${fmtDateTime(d.branch_signed_at)}</div></div><div><b>簽收人</b><div>${d.correction_signer_name||d.signer_name||'—'}</div></div><div><b>行政結案</b><div>${d.admin_closed_at?`${fmtDateTime(d.admin_closed_at)}<br>${d.admin_close_reason||''}`:'—'}</div></div></div>
     <div class="grid" style="grid-template-columns:1fr 1fr;margin-top:14px"><div><h4>分館簽名</h4>${(d.correction_signature||d.branch_signature)?`<img src="${d.correction_signature||d.branch_signature}" style="max-width:320px;max-height:110px;border:1px solid #ddd">`:'—'}</div><div><h4>司機 / 總館路線簽名</h4><div>司機：${d.driver_signed_at||'—'}</div>${d.driver_signature?`<img src="${d.driver_signature}" style="max-width:260px;max-height:90px">`:''}<div style="margin-top:8px">總館：${d.secretary_signed_at||'—'}</div>${d.secretary_signature?`<img src="${d.secretary_signature}" style="max-width:260px;max-height:90px">`:''}</div></div>
-    ${documentAudits?`<h4>公文－總館送出更正紀錄</h4><p>總館原始填寫：${d.document_original??'未填寫'}　目前確認數量：${d.document_final??'未填寫'}</p><div style="overflow:auto"><table><tr><th>時間</th><th>動作</th><th>數量</th><th>人員</th><th>原因</th></tr>${documentAudits}</table></div>`:''}
+    ${documentAudits?`<h4>公文／圖書數量更正紀錄</h4><p>總館原始填寫：${d.document_original??'未填寫'}　目前確認數量：${d.document_final??'未填寫'}</p><div style="overflow:auto"><table><tr><th>時間</th><th>動作</th><th>數量</th><th>人員</th><th>原因</th></tr>${documentAudits}</table></div>`:''}
+    ${draftAudits?`<h4>總館代提更正紀錄</h4><div style="overflow:auto"><table><tr><th>時間</th><th>動作</th><th>建議數量</th><th>人員</th><th>原因</th></tr>${draftAudits}</table></div>`: ''}
     ${documentAudits&&officeEvidence?`<h4>總館簽核歷程</h4><ul>${officeEvidence}</ul>`:''}
     <h4>Audit Log</h4><div style="overflow:auto"><table><tr><th>時間</th><th>角色</th><th>動作</th><th>原因</th></tr>${(x.audit||[]).map(a=>`<tr><td>${fmtDateTime(a.created_at)}</td><td>${a.role||a.actor_type}</td><td>${a.action}</td><td>${escapeDriverText(a.reason||'—')}</td></tr>`).join('')||'<tr><td colspan="4">無</td></tr>'}</table></div></div>`;
   }catch(e){alert(e.message)}
+}
+
+const officeDraftFields=[['document','公文－總館送出（件）'],['document_return','公文－分館送出（件）'],['outbound','圖書－倉庫送出（箱）'],['inbound','圖書－分館送出（箱）']];
+function officeQuantityDraftButton(row,source,parent){
+  if(!row.can_propose_office_quantity_draft)return '';
+  return `<div class="row" style="margin-top:6px">${row.office_quantity_draft?'<span class="muted">待分館重新簽名</span>':''}<button type="button" class="btn alt small" onclick="openOfficeQuantityDraft(${Number(row.id)},'${source}',${Number(parent)})">${row.office_quantity_draft?'查看／修改代提更正':'代為提出更正'}</button></div>`;
+}
+async function openOfficeQuantityDraft(id,source,parent){
+  try{
+    const x=await api('/api/history/receipts/'+id),d=x.delivery,draft=d.office_quantity_draft;
+    if(!d.can_propose_office_quantity_draft)throw new Error('此筆目前無法代提更正，請重新整理。');
+    document.querySelector('#modalHost').innerHTML=`<div class="modal"><div class="modalbox"><h2>${escapeDriverText(d.branch_name)}｜代為提出更正</h2>
+      <p class="muted">${escapeDriverText(d.service_date)}｜${escapeDriverText(d.route_code)}線</p>
+      <p class="notice">只送出建議，原始簽名與正式數量不會改動。分館核對後重新簽名，再由司機確認；確認後正式報表才更新。留白表示沿用目前數量。</p>
+      <div class="formgrid">${officeDraftFields.map(([key,label])=>`<label>${label}<span class="muted">目前確認數量：${d[key+'_final']??'未填'}</span><input id="officeDraft-${key}" type="number" min="0" max="2147483647" step="1" placeholder="沿用目前數量" value="${draft?.quantities?.[key]??''}"></label>`).join('')}</div>
+      <label>更正原因（必填）<textarea id="officeDraftReason" maxlength="1000" required>${escapeDriverText(draft?.reason||'')}</textarea></label>
+      <div class="toolbar"><button type="button" class="btn" onclick="saveOfficeQuantityDraft(${id},${d.row_version},'${source}',${parent},false)">送出建議更正</button>${draft?`<button type="button" class="btn danger" onclick="saveOfficeQuantityDraft(${id},${d.row_version},'${source}',${parent},true)">撤回建議</button>`:''}<button type="button" class="btn alt" onclick="closeModal()">關閉</button></div>
+      </div></div>`;
+  }catch(e){alert(e.message)}
+}
+async function saveOfficeQuantityDraft(id,rowVersion,source,parent,cancel){
+  const host=document.querySelector('#modalHost');
+  const reasonField=document.getElementById('officeDraftReason');
+  const reason=reasonField.value.trim();
+  if(!reason||!reasonField.reportValidity()){alert('請填寫更正／撤回原因');return}
+  const quantities={};
+  if(!cancel)for(const [key] of officeDraftFields){
+    const field=document.getElementById('officeDraft-'+key);
+    if(!field.reportValidity())return;
+    if(field.value!=='')quantities[key]=field.valueAsNumber;
+  }
+  if(cancel&&!confirm('確定撤回這筆總館建議更正？原始簽收不會改動。'))return;
+  const buttons=[...host.querySelectorAll('button')];buttons.forEach(b=>b.disabled=true);
+  try{
+    await api('/api/deliveries/'+id+'/office-quantity-draft',{method:'POST',body:JSON.stringify({row_version:rowVersion,quantities,reason,cancel})});
+  }catch(e){alert(e.message);buttons.forEach(b=>b.disabled=false);return}
+  closeModal();alert(cancel?'建議已撤回。':'已送出建議，請分館核對後重新簽名。');
+  if(source==='report'){await loadSignStatus();await viewRouteSummary(parent)}
+  else if(source==='route')await viewHistoryRoute(parent);
+  else await viewHistoryReceipt(id);
 }
 
 async function loadRecords(){let [x,c]=await Promise.all([api('/api/deliveries/all'),api('/api/corrections')]);recordList.innerHTML='<table><tr><th>路線</th><th>分館</th><th>司機</th><th>公文－總館送出</th><th>公文－分館送出</th><th>圖書－倉庫送出</th><th>圖書－分館送出</th><th>簽收人</th><th>狀態</th></tr>'+x.map(d=>`<tr><td>${d.route_code}</td><td>${d.branch_name}</td><td>${d.driver_name}</td><td>${d.document_final??'—'}</td><td>${d.document_return_final??'—'}</td><td>${d.outbound_final??'—'}</td><td>${d.inbound_final??'—'}</td><td>${d.signer_name||'—'}</td><td>${statusText(d.status)}${d.has_correction?' ⚠':''}</td></tr>`).join('')+'</table>';correctionList.innerHTML=c.length?'<table><tr><th>時間</th><th>路線</th><th>分館</th><th>司機</th><th>要求</th><th>狀態</th><th>更正原因</th></tr>'+c.map(v=>`<tr><td>${v.requested_at}</td><td>${v.route_code}</td><td>${v.branch_name}</td><td>${v.driver_name}</td><td>${v.driver_note||v.fields_json}</td><td>${v.status}</td><td>${v.correction_reason||'—'}</td></tr>`).join('')+'</table>':'目前沒有更正紀錄'}
