@@ -64,7 +64,14 @@ try{
     await page.getByRole('region',{name:'跨線支援'}).getByText('跨線乙館').waitFor();
     if([320,390,1280].includes(width))await page.screenshot({path:`browser-artifacts/issue65-${width}-today.png`,fullPage:true});
     await tomorrow.click();
-    await page.getByText('明日配送｜2026-12-09',{exact:true}).waitFor();
+    // The current driver page uses a Taiwan-localized date and weekday,
+    // rather than the retired ISO-date-only heading.
+    const reminder=page.locator('#tomorrowPrefill .driver-date-reminder');
+    await reminder.waitFor();
+    const dateLabel=await reminder.locator('strong').textContent();
+    assert.match(dateLabel,/12(?:月|\/)9(?:日)?/);
+    assert.match(dateLabel,/星期三/);
+    await reminder.getByText('不是今天的數量。',{exact:false}).waitFor();
     assert.equal(await page.locator('#list').isVisible(),false);
     assert.equal(await tomorrow.getAttribute('aria-pressed'),'true');
     assert.equal(await overflow(),false);
@@ -83,3 +90,4 @@ try{
     console.log(`${width}px with 150% text PASS`);
   }
 }finally{await browser.close()}
+

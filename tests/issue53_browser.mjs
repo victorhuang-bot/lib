@@ -57,7 +57,7 @@ try {
     const driverConfirmations = [];
     const officeSubmissions = [];
     const driverEdits = [];
-    let driverEditing=false;
+    let driverEditing=false, versionConflictOnce=false, loseSignResponseOnce=false;
     await page.addInitScript(() => sessionStorage.setItem('driver_session_token', 'fixture'));
     const driverStop = {...delivery, route_code: '1', status: 'WAITING_DRIVER_RECONFIRM',
       document_return_final: 0, document_correction: {id: 41, reason: '匿名盤點更正', signer: '測試簽收人',
@@ -128,10 +128,18 @@ try {
       if (endpoint === 'sign' || endpoint === 'correct-document') {
         submissions.push(route.request().postDataJSON());
         const submitted=submissions.at(-1);
+        if(endpoint==='sign'&&versionConflictOnce){
+          versionConflictOnce=false;delivery.row_version++;
+          return route.fulfill({status:409,json:{detail:'配送資料已更新，請重新核對'}});
+        }
         Object.assign(delivery, {status: 'STOP_COMPLETED', branch_signed_at: '2026-12-02T10:00',can_sign:false,
           branch_signature:submitted.signature,signer_name:submitted.signer,receipt_at:submitted.receipt_at,
           initial_receipt_quantities:submitted.quantity_review,signed_quantities:submitted.quantity_review,
           can_correct_document: endpoint === 'sign', document_return_final: 0});
+        if(endpoint==='sign'&&loseSignResponseOnce){
+          loseSignResponseOnce=false;
+          return route.abort('failed');
+        }
         return route.fulfill({json: {ok: true}});
       }
       assert.ok(endpoint in responses, endpoint);
@@ -286,6 +294,40 @@ try {
     assert.deepEqual(submissions[2].quantity_review,todayQuantities);
     for(const [key,value] of Object.entries(todayQuantities))assert.equal(submissions[2][key],value);
     assert.equal(submissions[2].row_version,12);
+    await page.getByText('簽收成功，已重新讀取並核對四項數量及簽名。',{exact:true}).waitFor();
+    // Branch signs independently, encounters a stale-version conflict once,
+    // then the server saves the re-reviewed receipt but its response is lost.
+    // Inputs must survive; a successful readback must not issue another POST.
+    Object.assign(delivery,{
+      status:'WAITING_DRIVER',can_sign:true,requires_actual_receipt:true,today:'2026-12-08',service_date:'2026-12-08',row_version:20,
+      document_final:null,document_return_final:null,outbound_final:null,inbound_final:null,
+      branch_signed_at:null,branch_signature:null,receipt_at:null,can_correct_document:false
+    });
+    await page.goto('https://fixture.invalid/branch');
+    await page.locator('#pin').fill('1234');
+    await page.locator('#verify button').click();
+    await page.locator('#actualReceived').check();
+    const independentCounts={document:0,document_return:4,outbound:17,inbound:9};
+    for(const [id,value] of Object.entries({doc:0,docReturn:4,out:17,inn:9}))await page.locator('#'+id).fill(String(value));
+    await page.locator('#receiptAt').fill('2026-12-08T10:30');
+    await page.locator('#note').fill('資料更新後仍須保留');
+    await sign();
+    versionConflictOnce=true;
+    await page.locator('#branchSignBtn').click();
+    await page.getByText('配送資料已更新，已保留您輸入的內容。請核對最新數量後重新簽名。',{exact:true}).waitFor();
+    for(const [id,value] of Object.entries({doc:0,docReturn:4,out:17,inn:9}))assert.equal(await page.locator('#'+id).inputValue(),String(value));
+    assert.equal(await page.locator('#note').inputValue(),'資料更新後仍須保留');
+    assert.equal(await page.locator('#actualReceived').isChecked(),true);
+    assert.equal(await page.locator('#sig').isVisible(),false);
+    await sign();
+    loseSignResponseOnce=true;
+    await page.locator('#branchSignBtn').click();
+    await page.getByText('簽收成功，已重新讀取並核對四項數量及簽名。',{exact:true}).waitFor();
+    assert.equal(submissions.length,5);
+    assert.equal(submissions[3].row_version,20);
+    assert.equal(submissions[4].row_version,21);
+    assert.deepEqual(submissions[4].quantity_review,independentCounts);
+    assert.equal(submissions[4].actual_received,true);
     assert.deepEqual(failures, []);
     console.log(profile + ' PASS');
     await page.close();
