@@ -372,7 +372,8 @@ class PgToolSafetyTests(unittest.TestCase):
         (async()=>{
           const assert=require('node:assert/strict');
           global.sessionStorage={getItem(){return null}};
-          global.document={getElementById(){return {toDataURL(){return 'synthetic'}}}};
+          global.routeReportDate={value:'2026-12-16'};
+          global.document={getElementById(){return {dataset:{date:'2026-12-16'},toDataURL(){return 'synthetic'}}}};
           global.confirm=()=>true;global.routeOfficeSignatureHost={innerHTML:''};
           global.loadSignStatus=async()=>{};let messages=[];global.alert=x=>messages.push(x);
           for(const [data,expected] of [[{},'簽核完成'],[{already_signed:true},'此路線已完成簽核，原簽名及時間均已保留']]){
@@ -381,6 +382,9 @@ class PgToolSafetyTests(unittest.TestCase):
           }
           global.fetch=async()=>({ok:false,status:409,text:async()=>JSON.stringify({detail:'簽名衝突'})});
           await submitOfficeRouteSign(1);assert.equal(messages.pop(),'簽名衝突');
+          global.routeReportDate.value='2026-12-17';
+          global.fetch=async()=>{throw new Error('Stale signature must not submit')};
+          await submitOfficeRouteSign(1);assert.equal(messages.pop(),'選擇日期已變更，請重新開啟簽核。');
           assert.equal(messages.length,0);
         })().catch(()=>process.exit(1));
         """
