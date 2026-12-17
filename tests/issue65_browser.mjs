@@ -11,7 +11,7 @@ try{
     const page=await browser.newPage({
       ...devices[mobile?'Pixel 7':'Desktop Chrome'],viewport:{width,height:900}
     });
-    let prefill,waiting=true;
+    let prefill,prefillSecond,waiting=true;
     const saved=[],errors=[];
     page.on('pageerror',error=>errors.push(error.message));
     page.on('dialog',dialog=>dialog.accept());
@@ -25,7 +25,12 @@ try{
         {id:2,route_code:'4',branch_name:'跨線乙館',status:'WAITING_DRIVER',is_support:1}
       ]});
       if(path==='/api/driver/tomorrow-prefill')return route.fulfill({json:{service_date:'2026-12-09',
-        rows:[{id:3,route_code:'4',branch_name:'明日丙館',outbound_final:prefill??null}]}});
+        rows:[{id:3,route_code:'4',branch_name:'明日丙館',outbound_final:prefill??null},{id:4,route_code:'4',branch_name:'明日丁館',outbound_final:prefillSecond??null}]}});
+      if(path==='/api/driver/deliveries/4/tomorrow-prefill'){
+        prefillSecond=route.request().postDataJSON().qty;
+        saved.push(prefillSecond);
+        return route.fulfill({json:{ok:true,qty:prefillSecond,service_date:'2026-12-09'}});
+      }
       if(path==='/api/driver/deliveries/3/tomorrow-prefill'){
         assert.equal(route.request().method(),'PATCH');
         prefill=route.request().postDataJSON().qty;
@@ -75,10 +80,14 @@ try{
     assert.equal(await page.locator('#list').isVisible(),false);
     assert.equal(await tomorrow.getAttribute('aria-pressed'),'true');
     assert.equal(await overflow(),false);
+    await page.locator('#tomorrowQty4').fill('7');
     await page.locator('[data-zero-for="tomorrowQty3"]').click();
+    await page.locator('.driver-tomorrow-stop').filter({has:page.locator('#tomorrowQty3')}).getByRole('button',{name:'儲存明日數量'}).click();
+    await page.locator('#tomorrowSaved3').filter({hasText:'已儲存：0 箱'}).waitFor();
+    assert.equal(await page.locator('#tomorrowQty4').inputValue(),'7');
     await page.getByRole('button',{name:'儲存明日數量'}).click();
-    await page.getByRole('button',{name:'更新明日數量'}).waitFor();
-    assert.deepEqual(saved,[0]);
+    await page.locator('#tomorrowSaved4').filter({hasText:'已儲存：7 箱'}).waitFor();
+    assert.deepEqual(saved,[0,7]);
     if([320,390,1280].includes(width))await page.screenshot({path:`browser-artifacts/issue65-${width}-tomorrow.png`,fullPage:true});
     await today.click();
     assert.equal(await page.locator('#tomorrowPrefill').isVisible(),false);
