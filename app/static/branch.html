@@ -173,6 +173,7 @@ async function load(snapshot=null){
 function branchHistoryEscape(v){return String(v??'').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]))}
 function branchHistoryStatus(x){
   if(x.late_pending)return x.status==='LATE_BRANCH_PENDING'?'待分館補簽':'未簽收・實際交接後可補簽';
+  if(x.office_quantity_draft)return '總館代提更正・待本站確認';
   if(x.document_corrections_pending)return '數量更正待司機確認';
   if(x.branch_signed_at)return '已簽收';
   return ({WAITING_SECRETARY:'待總館填寫',WAITING_DRIVER:'待司機配送',WAITING_BRANCH:'待分館簽收',WAITING_BRANCH_CORRECTION:'待更正',STOP_COMPLETED:'本站完成',ADMIN_CLOSED:'管理者結案'}[x.status]||x.status);
@@ -202,7 +203,7 @@ async function loadBranchHistory(){
     const qty=r=>fields.map(([k,label])=>'<div><small>'+label+'</small><strong>'+count(displayed(r,k))+'</strong></div>').join('');
     const info=r=>'<div class="muted">路線：'+branchHistoryEscape(r.route_code)+' 線｜司機：'+branchHistoryEscape(r.driver_name||'—')+'</div><div class="muted">簽收人：'+branchHistoryEscape(r.correction_signer_name||r.signer_name||'—')+'｜簽收時間：'+branchHistoryEscape(fmtDateTime(r.receipt_at||r.corrected_at||r.branch_signed_at))+'</div>';
     const signatures=r=>r.has_signatures?'<button class="btn alt" type="button" onclick="viewBranchSignatures('+Number(r.id)+')">查看簽名</button>':'';
-    const documentCorrection=r=>r.can_correct_document?'<button class="btn branch-correct-action" onclick="openHistoryDocumentCorrection('+Number(r.id)+')">更正公文／圖書箱數</button>':'';
+    const documentCorrection=r=>r.can_correct_document?'<button class="btn branch-correct-action" onclick="openHistoryDocumentCorrection('+Number(r.id)+')">'+(r.office_quantity_draft?'核對總館建議更正':'更正公文／圖書箱數')+'</button>':'';
     const cards=x.records.map(r=>'<article class="history-card"><h3>'+branchHistoryEscape(r.service_date)+'｜'+branchHistoryEscape(branchHistoryStatus(r))+'</h3>'+info(r)+'<div class="history-four">'+qty(r)+'</div>'+signatures(r)+documentCorrection(r)+(r.late_pending?'<button class="btn alt" onclick="selectBranchTask('+Number(r.id)+')">前往補簽</button>':'')+'</article>').join('');
     const table='<table><thead><tr><th>日期</th><th>路線</th><th>狀態</th>'+fields.map(([k,label])=>'<th>'+label+'</th>').join('')+'<th>簽收人</th><th>簽收時間</th><th>操作</th></tr></thead><tbody>'+x.records.map(r=>'<tr><td>'+branchHistoryEscape(r.service_date)+'</td><td>'+branchHistoryEscape(r.route_code)+'</td><td>'+branchHistoryEscape(branchHistoryStatus(r))+'</td>'+fields.map(([k])=>'<td>'+count(displayed(r,k))+'</td>').join('')+'<td>'+branchHistoryEscape(r.correction_signer_name||r.signer_name||'—')+'</td><td>'+branchHistoryEscape(fmtDateTime(r.receipt_at||r.corrected_at||r.branch_signed_at))+'</td><td>'+signatures(r)+documentCorrection(r)+(r.late_pending?'<button class="btn alt" onclick="selectBranchTask('+Number(r.id)+')">補簽</button>':'—')+'</td></tr>').join('')+'</tbody></table>';
     host.innerHTML='<p class="muted">共 '+x.total+' 筆配送紀錄</p><div class="history-mobile">'+cards+'</div><div class="history-desktop">'+table+'</div>';
@@ -216,9 +217,11 @@ async function renderTaskChooser(){
   const selected=tasks.selected?.id;
   const todayTask=tasks.today;
   const history=tasks.historical||[];
+  const corrections=tasks.office_corrections||[];
   host.innerHTML=`<div class="card" style="margin-bottom:14px"><h3>選擇配送日期</h3>
     <p class="muted">今日配送優先，歷史待補簽可自行選擇，不必先補完舊日期。</p>
     ${todayTask?`<button class="btn ${selected===todayTask.id?'':'alt'}" onclick="selectBranchTask(${todayTask.id})">今日配送｜${todayTask.service_date}${selected===todayTask.id?' ✓':''}</button>`:'<p class="muted">今日尚無配送紀錄。</p>'}
+    ${corrections.length?`<div class="notice" style="margin-top:12px"><b>總館代提更正（${corrections.length} 筆）</b><p>請核對實際數量後重新簽名。</p>${corrections.map(x=>`<button class="btn ${selected===x.id?'':'alt'}" style="margin:6px" onclick="openHistoryDocumentCorrection(${Number(x.id)})">更正 ${branchHistoryEscape(x.service_date)}</button>`).join('')}</div>`:''}
     <details style="margin-top:12px"><summary>展開歷史待補簽（${history.length} 筆）</summary>
     ${history.length?history.map(x=>`<button class="btn ${selected===x.id?'':'alt'}" style="margin:6px" onclick="selectBranchTask(${x.id})">補簽 ${x.service_date}${selected===x.id?' ✓':''}</button>`).join(''):'<p class="muted">沒有歷史待補簽紀錄。</p>'}</details>
     </div>`;

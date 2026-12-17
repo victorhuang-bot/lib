@@ -1810,6 +1810,76 @@ def office_quantity_draft(c, delivery):
     return None
 
 
+def can_propose_office_quantity_draft(c, delivery):
+    return (can_correct_branch_document(c,delivery)
+            and bool(c.execute('SELECT 1 FROM branches WHERE id=? AND active=1',
+                               (delivery['branch_id'],)).fetchone()))
+
+
+def office_pending_quantity_drafts(c, *, branch_id=None, service_date=None, route_id=None):
+    # Only current-version, actionable drafts count. Old drafts remain in Audit Log.
+    where=["x.service_date>=?", "x.service_date<=?",
+           "EXISTS(SELECT 1 FROM audit_logs a WHERE a.entity_type='DELIVERY' "
+           "AND a.entity_id=CAST(x.id AS TEXT) AND a.action='OFFICE_QUANTITY_CORRECTION_DRAFT')"]
+    params=[branch_history_earliest(),today()]
+    for column,value in (('branch_id',branch_id),('service_date',service_date),('daily_route_id',route_id)):
+        if value is not None:
+            where.append('x.'+column+'=?'); params.append(value)
+    rows=c.execute("SELECT x.* FROM deliveries x WHERE "+' AND '.join(where)
+                   +" ORDER BY x.service_date DESC,x.id DESC",tuple(params)).fetchall()
+    return [x for x in rows if can_propose_office_quantity_draft(c,x) and office_quantity_draft(c,x)]
+
+
+@app.post('/api/deliveries/{did}/office-quantity-draft')
+async def save_office_quantity_draft(did:int, req:Request):
+    u=require_user(req,['ADMIN','SECRETARY','SECRETARIAT'])
+    p=await req.json()
+    if (not isinstance(p,dict) or set(p)-{'row_version','quantities','reason','cancel'}
+            or type(p.get('row_version')) is not int or type(p.get('cancel',False)) is not bool):
+        raise HTTPException(400,'更正資料格式錯誤')
+    reason=branch_document_reason(p)
+    if len(reason)>1000:
+        raise HTTPException(400,'更正原因不可超過 1000 字')
+    cancel=p.get('cancel',False)
+    submitted=p.get('quantities',{})
+    if not isinstance(submitted,dict) or set(submitted)-set(DELIVERY_QUANTITY_FIELDS):
+        raise HTTPException(400,'更正數量欄位錯誤')
+    quantities={key:branch_document_quantity(value) for key,value in submitted.items()}
+    if cancel and quantities:
+        raise HTTPException(400,'撤回時不可提供更正數量')
+    c=db()
+    try:
+        lock_schedule_writes(c)
+        x=c.execute('SELECT * FROM deliveries WHERE id=?',(did,)).fetchone()
+        if not x: raise HTTPException(404,'找不到配送資料')
+        if not can_propose_office_quantity_draft(c,x):
+            raise HTTPException(409,'此配送目前無法代提更正（須已簽收且未有待司機確認的更正）')
+        if p['row_version']!=x['row_version']:
+            raise HTTPException(409,'配送資料已更新，請重新整理')
+        previous=office_quantity_draft(c,x)
+        before=delivery_quantities(x)
+        quantities={key:value for key,value in quantities.items() if value!=before[key]}
+        if cancel and not previous:
+            raise HTTPException(409,'目前沒有可撤回的建議更正')
+        if not cancel and not quantities:
+            raise HTTPException(400,'請至少更正一項數量')
+        version=x['row_version']+1
+        # The draft is an audit event, not a signed receipt. Only the optimistic
+        # concurrency version changes; signed quantities/status/signatures stay intact.
+        c.execute('UPDATE deliveries SET row_version=? WHERE id=?',(version,did))
+        audit(c,'USER',u['id'],u['role'],
+              'OFFICE_QUANTITY_CORRECTION_CANCELLED' if cancel else 'OFFICE_QUANTITY_CORRECTION_DRAFT',
+              'DELIVERY',did,before={'quantities':before,'previous_draft':previous,'row_version':x['row_version']},
+              after={'quantities':quantities,'office_draft':not cancel,'row_version':version},reason=reason)
+        c.commit()
+    except Exception:
+        c.rollback(); raise
+    finally:
+        c.close()
+    await publish({'type':'delivery.updated','id':did})
+    return {'ok':True,'row_version':version,'office_quantity_draft':None if cancel else {'quantities':quantities,'reason':reason}}
+
+
 def branch_document_quantity(value):
     if type(value) is not int or not 0 <= value <= 2147483647:
         raise HTTPException(400,'數量必須是非負整數')
@@ -1987,6 +2057,8 @@ async def confirm(did:int,req:Request):
         if not x or x['driver_id']!=s['driver_id']:
             raise HTTPException(403)
         proposal=pending_document_correction(c,x)
+        if not proposal and can_propose_office_quantity_draft(c,x) and office_quantity_draft(c,x):
+            raise HTTPException(409,'總館已代提更正，請等分館重新簽名後再確認')
         if not proposal and is_report_locked(c,x['service_date']):
             raise HTTPException(409,'該日日報已鎖定')
         if not proposal and p.get('document_correction_id') is not None:
@@ -2058,6 +2130,7 @@ async def request_correction(did:int,req:Request):
     if x['status'] not in ('WAITING_DRIVER_CONFIRM','WAITING_DRIVER_RECONFIRM'):c.close();raise HTTPException(409,'目前狀態不可要求分館更正')
     if c.execute("SELECT 1 FROM corrections WHERE delivery_id=? AND status='PENDING'",(did,)).fetchone():c.close();raise HTTPException(409,'此筆已有待分館處理的更正要求')
     if pending_document_correction(c,x):c.close();raise HTTPException(409,'請先確認分館提出的數量更正')
+    if can_propose_office_quantity_draft(c,x) and office_quantity_draft(c,x):c.close();raise HTTPException(409,'總館已代提更正，請等分館重新簽名')
     fields=['document_return','inbound']
     c.execute('INSERT INTO corrections(delivery_id,requested_by_driver_id,requested_at,fields_json,driver_note,status) VALUES(?,?,?,?,?,?)',(did,s['driver_id'],now(),json.dumps(fields),p.get('note',''),'PENDING'));audit(c,'DRIVER',s['driver_id'],'DRIVER','REQUEST_CORRECTION','DELIVERY',did,after={'fields':fields,'note':p.get('note','')});c.execute("UPDATE deliveries SET status='WAITING_BRANCH_CORRECTION',row_version=row_version+1 WHERE id=?",(did,));c.commit();c.close();await publish({'type':'delivery.updated','id':did});return {'ok':True}
 @app.get('/api/driver/items/today')
@@ -2589,10 +2662,11 @@ def branch_session_tasks(req:Request):
         _signer_branch(c,sess)
         current=branch_ensure_today(c,sess['branch_id'])
         historical=branch_historical_unsigned(c,sess['branch_id'])
+        drafts=office_pending_quantity_drafts(c,branch_id=sess['branch_id'])
         selected=c.execute("SELECT id,service_date FROM deliveries WHERE id=? AND branch_id=?",(sess['delivery_id'],sess['branch_id'])).fetchone()
         summary=lambda x: {key:x[key] for key in ('id','service_date','status')}
         return {'today':summary(current) if current else None,'historical':[summary(x) for x in historical],
-                'selected':dict(selected) if selected else None}
+                'selected':dict(selected) if selected else None,'office_corrections':[summary(x) for x in drafts]}
     finally:
         c.close()
 
@@ -2612,7 +2686,7 @@ def branch_session_history(req:Request, month:str|None=None, pending_only:bool=F
     c=db()
     try:
         _signer_branch(c,sess)
-        rows=c.execute("""SELECT x.id,x.service_date,x.status,x.branch_id,x.daily_route_id,
+        rows=c.execute("""SELECT x.id,x.service_date,x.status,x.branch_id,x.daily_route_id,x.row_version,
             x.document_final,x.document_return_final,x.outbound_final,x.inbound_final,
             x.signer_name,x.correction_signer_name,x.branch_signed_at,x.receipt_at,x.corrected_at,
             x.driver_confirmed_at,x.note_final,CASE WHEN x.branch_signature IS NULL THEN 0 ELSE 1 END branch_signature,r.code route_code,
@@ -2631,6 +2705,7 @@ def branch_session_history(req:Request, month:str|None=None, pending_only:bool=F
         for row in rows:
             item=dict(row)
             item['can_correct_document']=can_correct_branch_document(c,row)
+            item['office_quantity_draft']=bool(item['can_correct_document'] and office_quantity_draft(c,row))
             if pending_document_correction(c,row):
                 item['document_corrections_pending']=True
                 item['signed_quantities']=branch_signed_quantities(c,row)
@@ -2854,7 +2929,8 @@ async def branch_correct_document(req:Request):
                                'driver_confirmed_at':x['driver_confirmed_at'],
                                'correction_signature':x['correction_signature']},
               after=quantities | {'signature':signature,'signer':signer,'signer_id':p['signer_id'],
-                                  'request_id':request['id'] if request else None},
+                                  'request_id':request['id'] if request else None,
+                                  'office_quantity_draft':office_quantity_draft(c,x)},
               reason=reason)
         reopen_document_office_review(c,sess,x)
         c.execute("""UPDATE deliveries SET status='WAITING_DRIVER_RECONFIRM',driver_confirmed_at=NULL,
@@ -3172,7 +3248,11 @@ def secretary_sign_status(req:Request, service_date:str|None=None, route:str|Non
     current_day=today()
     locked=bool(report and report['status']=='LOCKED')
     amending=bool(report and report['status']=='AMENDING')
+    draft_routes={}
+    for draft in office_pending_quantity_drafts(c,service_date=dte):
+        rid=draft['daily_route_id']; draft_routes[rid]=draft_routes.get(rid,0)+1
     for route_row in rows:
+        route_row['office_quantity_drafts_pending']=draft_routes.get(route_row['id'],0)
         revisions=office_document_revisions(c,'DAILY_ROUTE',route_row['id'])
         route_row['review_revision']=revisions[0]['id'] if revisions else None
         reason=None
@@ -3181,6 +3261,7 @@ def secretary_sign_status(req:Request, service_date:str|None=None, route:str|Non
         elif route_row['secretary_signature'] is not None or route_row['secretary_signed_at'] is not None: reason='已有總館簽核紀錄'
         elif not route_row['total']: reason='本路線沒有配送資料'
         elif amending and not revisions: reason='此路線無待複核的公文更正'
+        elif route_row['office_quantity_drafts_pending']: reason='尚有總館代提更正待分館重新簽名'
         elif route_row['document_corrections_pending']: reason='尚有分館數量更正待司機確認'
         elif route_row['status']!='DRIVER_SIGNED': reason='尚待司機完成路線簽名'
         elif route_row['missing_documents']: reason='尚有公文－總館送出數量未填'
@@ -3193,7 +3274,7 @@ def secretary_sign_status(req:Request, service_date:str|None=None, route:str|Non
     active=[r for r in rows if r['total']>0]
     driver_signed=bool(active) and all(r['status']=='DRIVER_SIGNED' and not r['document_corrections_pending'] for r in active)
     office_signed=driver_signed and all(r['secretary_signature'] for r in active)
-    can_final_sign=bool(dte<=current_day and office_signed and not day_pending and not locked and
+    can_final_sign=bool(dte<=current_day and office_signed and not day_pending and not draft_routes and not locked and
                         not (report and any(report[k] is not None for k in ('secretary_signature','secretary_signed_at','locked_at'))))
     return {'service_date':dte,'today':current_day,'routes':[r for r in rows if not route or str(r['code'])==str(route)],
             'all_required_routes_signed':driver_signed,'all_required_routes_office_signed':bool(office_signed),
@@ -3204,7 +3285,10 @@ def route_signed_summary(rid:int,req:Request):
     require_user(req,['ADMIN','SECRETARY']); c=db()
     dr=c.execute("""SELECT dr.id,dr.service_date,dr.status,dr.driver_signed_at,dr.driver_signature,dr.secretary_signature,dr.secretary_signed_at,dr.secretary_signature,dr.secretary_signed_at,r.code,r.name,d.name driver_name FROM daily_routes dr JOIN routes r ON r.id=dr.route_id LEFT JOIN drivers d ON d.id=dr.driver_id WHERE dr.id=?""",(rid,)).fetchone()
     if not dr: c.close(); raise HTTPException(404)
-    rows=[dict(x) for x in c.execute(f"""SELECT b.code branch_code,b.name branch_name,{REPORT_DOCUMENT_SQL} document_final,CASE WHEN {PENDING_DOCUMENT_SQL} THEN 1 ELSE 0 END document_corrections_pending,x.document_return_final,x.outbound_final,x.inbound_final,x.note_final,x.signer_name,x.correction_signer_name,x.branch_signed_at,x.receipt_at,x.corrected_at,x.branch_signature,x.correction_signature,x.status,x.admin_closed_at,x.admin_close_reason,CASE WHEN x.branch_signed_at IS NOT NULL AND EXISTS(SELECT 1 FROM audit_logs al WHERE al.entity_type='DELIVERY' AND al.entity_id=CAST(x.id AS TEXT) AND al.action='BRANCH_LATE_SIGN') THEN 1 ELSE 0 END late_signed FROM deliveries x JOIN branches b ON b.id=x.branch_id WHERE x.daily_route_id=? AND x.status<>'VOID' AND (x.service_date<'{today()}' OR {OPERATING_DELIVERY_SQL}) ORDER BY b.stop_order""",(rid,)).fetchall()]
+    rows=[dict(x) for x in c.execute(f"""SELECT x.id,x.branch_id,x.service_date,x.row_version,b.code branch_code,b.name branch_name,{REPORT_DOCUMENT_SQL} document_final,CASE WHEN {PENDING_DOCUMENT_SQL} THEN 1 ELSE 0 END document_corrections_pending,x.document_return_final,x.outbound_final,x.inbound_final,x.note_final,x.signer_name,x.correction_signer_name,x.branch_signed_at,x.receipt_at,x.corrected_at,x.branch_signature,x.correction_signature,x.status,x.admin_closed_at,x.admin_close_reason,CASE WHEN x.branch_signed_at IS NOT NULL AND EXISTS(SELECT 1 FROM audit_logs al WHERE al.entity_type='DELIVERY' AND al.entity_id=CAST(x.id AS TEXT) AND al.action='BRANCH_LATE_SIGN') THEN 1 ELSE 0 END late_signed FROM deliveries x JOIN branches b ON b.id=x.branch_id WHERE x.daily_route_id=? AND x.status<>'VOID' AND (x.service_date<'{today()}' OR {OPERATING_DELIVERY_SQL}) ORDER BY b.stop_order""",(rid,)).fetchall()]
+    for row in rows:
+        row['can_propose_office_quantity_draft']=can_propose_office_quantity_draft(c,row)
+        row['office_quantity_draft']=bool(row['can_propose_office_quantity_draft'] and office_quantity_draft(c,row))
     totals={'document':sum((x['document_final'] or 0) for x in rows),'document_return':sum((x['document_return_final'] or 0) for x in rows),'outbound':sum((x['outbound_final'] or 0) for x in rows),'inbound':sum((x['inbound_final'] or 0) for x in rows)}
     signatures=route_driver_signatures(c,rid)
     c.close(); return {'route':dict(dr),'stops':rows,'totals':totals,'driver_signatures':signatures}
@@ -3230,6 +3314,8 @@ async def secretary_route_sign(rid:int,req:Request):
                 c.rollback()
                 return {'ok':True,'already_signed':True,'signed_at':dr['secretary_signed_at']}
             raise HTTPException(409,'路線已有簽核紀錄，不可覆寫；更正須另行授權')
+        if office_pending_quantity_drafts(c,route_id=rid):
+            raise HTTPException(409,'尚有總館代提更正待分館重新簽名')
         if c.execute(f"SELECT 1 FROM deliveries x WHERE x.daily_route_id=? AND {PENDING_DOCUMENT_SQL}",(rid,)).fetchone():
             raise HTTPException(409,'尚有分館公文更正待司機確認')
         if dr['status']!='DRIVER_SIGNED': raise HTTPException(409,'需先完成司機路線簽名')
@@ -3268,6 +3354,8 @@ async def final_sign(req:Request):
             raise HTTPException(409,'日報已有簽核或鎖定紀錄，不可覆寫')
         active=c.execute(f"""SELECT dr.id,dr.status FROM daily_routes dr WHERE dr.service_date=? AND EXISTS(SELECT 1 FROM deliveries x WHERE x.daily_route_id=dr.id AND x.status<>'VOID' AND {OPERATING_DELIVERY_SQL})""",(day,)).fetchall()
         if not active: raise HTTPException(409,'所選日期沒有配送路線')
+        if office_pending_quantity_drafts(c,service_date=day):
+            raise HTTPException(409,'尚有總館代提更正待分館重新簽名')
         if c.execute(f"SELECT 1 FROM deliveries x WHERE x.service_date=? AND {PENDING_DOCUMENT_SQL}",(day,)).fetchone():
             raise HTTPException(409,'尚有分館公文更正待司機確認')
         if any(x['status']!='DRIVER_SIGNED' for x in active): raise HTTPException(409,'尚有配送路線未完成司機簽名')
@@ -3658,6 +3746,8 @@ def history_receipt_detail(did:int, req:Request):
         AND action IN ('OFFICE_DOCUMENT_REVIEW_INVALIDATED','SECRETARY_ROUTE_SIGN','SECRETARY_FINAL_SIGN')
         ORDER BY id''',(str(x['daily_route_id']),x['service_date'])).fetchall()]
     delivery=dict(x)
+    delivery['can_propose_office_quantity_draft']=can_propose_office_quantity_draft(c,x)
+    delivery['office_quantity_draft']=office_quantity_draft(c,x) if delivery['can_propose_office_quantity_draft'] else None
     proposal=pending_document_correction(c,x)
     if proposal:
         delivery['document_corrections_pending']=True
