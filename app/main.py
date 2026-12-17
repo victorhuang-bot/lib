@@ -1933,7 +1933,8 @@ async def outbound(did:int,req:Request):
     x=c.execute(f'''SELECT x.*,COALESCE(dda.driver_id,dr.driver_id) driver_id FROM deliveries x JOIN daily_routes dr ON dr.id=x.daily_route_id LEFT JOIN delivery_driver_assignments dda ON dda.delivery_id=x.id WHERE x.id=? AND {OPERATING_DELIVERY_SQL}''',(did,)).fetchone()
     if not x or x['driver_id']!=s['driver_id']:c.close();raise HTTPException(403)
     if x['service_date']!=today():c.close();raise HTTPException(409,'僅可修改今日配送站點')
-    if x['status'] not in ('WAITING_DRIVER','WAITING_SECRETARY','WAITING_BRANCH'):c.close();raise HTTPException(409,'分館簽收後不可再修改送出數量')
+    if x['status'] not in ('WAITING_DRIVER','WAITING_SECRETARY','WAITING_BRANCH') or x['branch_signed_at'] or x['branch_signature']:c.close();raise HTTPException(409,'分館簽收後不可再修改送出數量')
+    if 'row_version' in p and p['row_version']!=x['row_version']:c.close();raise HTTPException(409,'配送資料已更新，請重新整理並核對箱數')
     status='WAITING_BRANCH'; c.execute('UPDATE deliveries SET outbound_original=?,outbound_final=?,status=?,row_version=row_version+1 WHERE id=?',(qty,qty,status,did));audit(c,'DRIVER',s['driver_id'],'DRIVER','SET_OR_EDIT_OUTBOUND','DELIVERY',did,before={'qty':x['outbound_final']},after={'qty':qty});c.commit();c.close();await publish({'type':'delivery.updated','id':did});return {'ok':True}
 @app.patch('/api/driver/deliveries/{did}/inbound')
 async def driver_save_inbound(did:int,req:Request):
