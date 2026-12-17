@@ -285,12 +285,30 @@ async function loadTomorrowPrefill(){
       (rows.length?rows.map(d=>'<div class="driver-tomorrow-stop" style="border-top:1px solid #dce3eb;padding:12px 0">'+
         '<b>'+escapeText(d.route_code)+'線｜'+escapeText(d.branch_name)+'</b>'+
         driverQuantityFieldMarkup('outbound','tomorrowQty'+d.id,d.outbound_final)+
+        '<p role="status" id="tomorrowSaved'+d.id+'" data-saved="'+(d.outbound_final??'')+'">'+(d.outbound_final==null?'尚未儲存':'已儲存：'+d.outbound_final+' 箱')+'</p>'+
         '<button class="btn" style="margin-top:8px" onclick="saveTomorrowQty('+d.id+')">'+(d.outbound_final==null?'儲存明日數量':'更新明日數量')+'</button></div>').join(''):'<p>目前沒有指派給你的明日配送站點。</p>')+'</div>';
     bindQuantityZeros(panel);
+    for(const field of panel.querySelectorAll('input[id^="tomorrowQty"]')){
+      field.addEventListener('input',()=>updateTomorrowSavedStatus(field));
+    }
   }catch(e){
     panel.classList.remove('hidden');
     panel.innerHTML='<div class="notice">明日預填暫時無法載入：'+String(e.message).replace(/[&<>]/g,'')+'</div>';
   }
+}
+function updateTomorrowSavedStatus(field){
+  const status=document.getElementById('tomorrowSaved'+field.id.slice('tomorrowQty'.length));
+  if(!status)return;
+  const saved=status.dataset.saved,raw=field.value.trim();
+  status.textContent=saved===''?'尚未儲存':'已儲存：'+saved+' 箱';
+  if(raw!==saved&&raw!=='')status.textContent+='（有尚未儲存的輸入）';
+  else if(saved!==''&&raw==='')status.textContent+='（輸入欄已清空，伺服器仍保留原箱數）';
+}
+function hasUnsavedTomorrowQty(){
+  return [...document.querySelectorAll('#tomorrowPrefill input[id^="tomorrowQty"]')].some(field=>{
+    const status=document.getElementById('tomorrowSaved'+field.id.slice('tomorrowQty'.length));
+    return status&&field.value.trim()!==status.dataset.saved;
+  });
 }
 async function saveTomorrowQty(id){
   const el=document.getElementById('tomorrowQty'+id);
@@ -311,10 +329,16 @@ async function saveTomorrowQty(id){
     }
     const verified=await dapi('/api/driver/tomorrow-prefill');
     const row=(verified.rows||[]).find(d=>Number(d.id)===Number(id));
-    if(verified.service_date!==saved.service_date||!row||Number(row.outbound_final)!==qty){
+    if(verified.service_date!==saved.service_date||!row||row.outbound_final==null||Number(row.outbound_final)!==qty){
       throw new Error('儲存後重新查詢的箱數不一致，請聯絡管理員確認，勿重複輸入');
     }
-    await loadTomorrowPrefill();
+    // A full panel reload would discard unsaved quantities at other stops.
+    // Only mark this verified row saved; retain all other input elements.
+    if(el.isConnected){
+      const status=document.getElementById('tomorrowSaved'+id);
+      if(status){status.dataset.saved=String(qty);if(el.value.trim()===raw)el.value=String(qty);updateTomorrowSavedStatus(el);}
+      if(button)button.textContent='更新明日數量';
+    }
     alert(driverDateLabel(saved.service_date)+' 箱數已儲存並重新查詢確認');
   }catch(e){
     alert('明日預填尚未完成確認：'+(e.message||'請稍後再試'));
@@ -422,7 +446,18 @@ function review(d){
       <button class="btn big" onclick="confirmStop(${d.id},${proposal.id})">確認更正・完成本站</button>`;
   }
   return `<hr>${driverCountRows(d)}<span hidden data-inbound="${d.id}" data-value="${d.inbound_final??''}"></span><p>備註：${escapeText(d.note_final||'無')}</p><p>簽收人：${d.correction_signer_name||d.signer_name}</p>${d.correction_reason?`<div class="notice">最近更正原因：${d.correction_reason}</div>`:''}<button class="btn big" onclick="confirmStop(${d.id})">確認無誤・完成本站</button><button class="btn warn big" style="margin-top:8px" onclick="corr(${d.id})">資料有誤・請分館更正</button>`}
-async function setOut(id){try{let el=document.querySelector('#o'+id);if(el.value==='')throw new Error('請輸入送出數量');await dapi('/api/driver/deliveries/'+id+'/outbound',{method:'PATCH',body:JSON.stringify({qty:+el.value})});load()}catch(e){alert(e.message)}}
+async function setOut(id){
+  try{
+    const el=document.querySelector('#o'+id);
+    if(!el||!/^\d+$/.test(el.value.trim()))throw new Error('請輸入非負整數箱數');
+    const qty=Number(el.value),row=todayDeliveries.find(d=>d.id===id);
+    if(!row)throw new Error('配送資料已更新，請重新整理');
+    if(row.outbound_final!=null&&qty!==Number(row.outbound_final)&&
+        !confirm('確認修改 '+row.branch_name+' 的圖書－倉庫送出箱數？\n原本：'+row.outbound_final+' 箱 → 修改為：'+qty+' 箱'))return;
+    await dapi('/api/driver/deliveries/'+id+'/outbound',{method:'PATCH',body:JSON.stringify({qty,row_version:row.row_version})});
+    await load();
+  }catch(e){alert(e.message)}
+}
 async function confirmStop(id,proposalId){
   const row=todayDeliveries.find(d=>d.id===id);
   if(!row)return;
