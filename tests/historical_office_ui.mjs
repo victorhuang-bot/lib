@@ -11,7 +11,7 @@ function el(id){
   if(elements[id])return elements[id];
   const classes=new Set();
   return elements[id]={innerHTML:'',textContent:'',value:'',checked:false,dataset:{},width:650,height:180,
-    classList:{add:c=>classes.add(c),contains:c=>classes.has(c),toggle:(c,v)=>v?classes.add(c):classes.delete(c)},
+    classList:{add:c=>classes.add(c),remove:c=>classes.delete(c),contains:c=>classes.has(c),toggle:(c,v)=>v?classes.add(c):classes.delete(c)},
     getContext:()=>({clearRect(){}}),toDataURL:()=> 'data:image/png;base64,synthetic',scrollIntoView(){}};
 }
 const day='2026-12-16', today='2026-12-17';
@@ -53,3 +53,40 @@ assert.equal(el('secretarySignBox').classList.contains('hidden'),true);
 assert.equal(el('secSig').dataset.date,'');
 assert.match(el('reportLocked').innerHTML,/2026-12-16/);
 console.log('Historical office signing UI: PASS');
+
+// Signed receipt suggestions are separate from the original quantities.
+const modal=el('modalHost');
+modal.querySelectorAll=()=>[];
+context.document.querySelector=selector=>el(selector.replace(/^#/,''));
+context.escapeDriverText=x=>String(x??'').replaceAll('<','&lt;').replaceAll('>','&gt;');
+context.closeModal=()=>{modal.innerHTML=''};
+context.viewHistoryReceipt=async id=>calls.push(['receipt',id]);
+const signed={id:5195,branch_name:'合成分館',service_date:day,route_code:'6',row_version:8,
+  document_final:0,document_return_final:0,outbound_final:4,inbound_final:1,
+  can_propose_office_quantity_draft:true,office_quantity_draft:null};
+context.api=async (url,opt)=>{calls.push([url,opt]);return opt?{ok:true}:{delivery:signed}};
+vm.runInContext(html.slice(html.indexOf('const officeDraftFields='),html.indexOf('async function loadRecords(){')),context);
+assert.match(context.officeQuantityDraftButton(signed,'receipt',5195),/代為提出更正/);
+assert.equal(context.officeQuantityDraftButton({...signed,can_propose_office_quantity_draft:false},'receipt',5195),'');
+await context.openOfficeQuantityDraft(5195,'receipt',5195);
+assert.match(modal.innerHTML,/目前確認數量：4/);
+assert.match(modal.innerHTML,/分館核對後重新簽名/);
+for(const key of ['document','document_return','outbound','inbound']){
+  Object.assign(el('officeDraft-'+key),{value:'',reportValidity:()=>true});
+}
+Object.assign(el('officeDraft-outbound'),{value:'3',valueAsNumber:3});
+Object.assign(el('officeDraft-document_return'),{value:'0',valueAsNumber:0});
+Object.assign(el('officeDraftReason'),{value:'司機輸入錯誤',reportValidity:()=>true});
+await context.saveOfficeQuantityDraft(5195,8,'receipt',5195,false);
+const save=calls.find(([url,opt])=>url==='/api/deliveries/5195/office-quantity-draft'&&opt?.method==='POST');
+assert.deepEqual(JSON.parse(save[1].body),{row_version:8,quantities:{outbound:3,document_return:0},reason:'司機輸入錯誤',cancel:false});
+assert.equal(signed.outbound_final,4);
+const branchHtml=readFileSync(new URL('../app/static/branch.html',import.meta.url),'utf8');
+const taskHost=el('branchTaskChooser');
+context.bapi=async()=>({today:null,historical:[],selected:null,office_corrections:[{id:5195,service_date:day}]});
+context.branchHistoryEscape=x=>x;
+vm.runInContext(branchHtml.slice(branchHtml.indexOf('async function renderTaskChooser(){'),branchHtml.indexOf('async function selectBranchTask(id)')),context);
+await context.renderTaskChooser();
+assert.match(taskHost.innerHTML,/總館代提更正（1 筆）/);
+assert.match(taskHost.innerHTML,/openHistoryDocumentCorrection\(5195\)/);
+console.log('Office quantity correction UI: PASS');
