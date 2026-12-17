@@ -72,5 +72,5 @@ function initBranchSigningIdentity() {
   canvas.addEventListener('pointerup',()=>queueMicrotask(updateBranchSigningReady));
   document.getElementById('reason')?.addEventListener('input',updateBranchSigningReady);
   updateBranchSigningReady();
-  void refreshBranchSigningChoices();
+  return refreshBranchSigningChoices();
 }

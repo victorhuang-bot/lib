@@ -126,7 +126,7 @@ class V194Tests(unittest.TestCase):
 
     def test_no_delivery_private_url_login_still_allows_roster_management(self):
         with self.connection() as c:
-            c.execute("UPDATE branches SET pin_hash=?,access_token_hash=? WHERE id=1",(main.hash_secret('2468'),main.thash('test-qr')))
+            c.execute("UPDATE branches SET pin_hash=?,access_token_hash=?,delivery_weekdays='' WHERE id=1",(main.hash_secret('2468'),main.thash('test-qr')))
             c.execute('DELETE FROM deliveries WHERE branch_id=1')
             code=c.execute('SELECT code FROM branches WHERE id=1').fetchone()['code']
         self.assertEqual(self.client.post('/api/branch-session/desktop-login',json={'branch_code':code,'pin':'2468'}).status_code,410)

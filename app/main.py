@@ -1565,6 +1565,11 @@ OFFICE_DRIVER_INFO_SQL = """EXISTS(SELECT 1 FROM audit_logs ai WHERE ai.entity_t
     AND ai.entity_id=CAST(x.id AS TEXT) AND ai.action='OFFICE_DRIVER_INFO_SUBMITTED')"""
 OFFICE_DRIVER_ROUTE_SQL = """EXISTS(SELECT 1 FROM audit_logs ai WHERE ai.entity_type='DAILY_ROUTE'
     AND ai.entity_id=CAST(dr.id AS TEXT) AND ai.action='OFFICE_DRIVER_INFO_BACKFILL')"""
+BRANCH_RECEIPT_ROUTE_SQL = """EXISTS(SELECT 1 FROM audit_logs ai WHERE ai.entity_type='DAILY_ROUTE'
+    AND ai.entity_id=CAST(dr.id AS TEXT) AND ai.action='BRANCH_RECEIPT_PENDING')"""
+HISTORICAL_DRIVER_ROUTE_SQL = f"(({OFFICE_DRIVER_ROUTE_SQL}) OR ({BRANCH_RECEIPT_ROUTE_SQL}))"
+BRANCH_RECEIPT_SQL = """EXISTS(SELECT 1 FROM audit_logs ar WHERE ar.entity_type='DELIVERY'
+    AND ar.entity_id=CAST(x.id AS TEXT) AND ar.action IN ('BRANCH_SIGN','BRANCH_LATE_SIGN'))"""
 DRIVER_DONE_SQL = f"""(x.status IN ('STOP_COMPLETED','ADMIN_CLOSED')
     OR (x.status='LATE_BRANCH_PENDING' AND NOT ({OFFICE_DRIVER_INFO_SQL})))"""
 
@@ -1856,7 +1861,7 @@ def validate_office_document_review(c, entity_type, entity_id, payload):
 
 @app.get('/api/driver/today')
 def driver_today(req:Request):
-    s=driver_auth(req); c=db(); rows=[dict(x) for x in c.execute(f'''SELECT x.*,b.name branch_name,b.code branch_code,r.code route_code, CASE WHEN dda.driver_id<>dr.driver_id THEN 1 ELSE 0 END is_support FROM deliveries x JOIN branches b ON b.id=x.branch_id JOIN daily_routes dr ON dr.id=x.daily_route_id JOIN routes r ON r.id=dr.route_id LEFT JOIN delivery_driver_assignments dda ON dda.delivery_id=x.id WHERE ((x.service_date=? AND {OPERATING_DELIVERY_SQL}) OR ({PENDING_DOCUMENT_SQL}) OR (x.status='WAITING_DRIVER_CONFIRM' AND {OFFICE_DRIVER_INFO_SQL})) AND COALESCE(dda.driver_id,dr.driver_id)=? AND x.status<>'VOID' ORDER BY r.code,b.stop_order''',(today(),s['driver_id'])).fetchall()]
+    s=driver_auth(req); c=db(); rows=[dict(x) for x in c.execute(f'''SELECT x.*,b.name branch_name,b.code branch_code,r.code route_code, CASE WHEN dda.driver_id<>dr.driver_id THEN 1 ELSE 0 END is_support FROM deliveries x JOIN branches b ON b.id=x.branch_id JOIN daily_routes dr ON dr.id=x.daily_route_id JOIN routes r ON r.id=dr.route_id LEFT JOIN delivery_driver_assignments dda ON dda.delivery_id=x.id WHERE ((x.service_date=? AND {OPERATING_DELIVERY_SQL}) OR ({PENDING_DOCUMENT_SQL}) OR (x.status='WAITING_DRIVER_CONFIRM' AND ({OFFICE_DRIVER_INFO_SQL} OR ({BRANCH_RECEIPT_SQL} AND x.service_date>=? AND x.service_date<=?)))) AND COALESCE(dda.driver_id,dr.driver_id)=? AND x.status<>'VOID' ORDER BY r.code,b.stop_order''',(today(),branch_history_earliest(),today(),s['driver_id'])).fetchall()]
     for row in rows:
         proposal=pending_document_correction(c,row)
         if proposal:
@@ -1941,6 +1946,7 @@ async def driver_save_inbound(did:int,req:Request):
     if qty>1000000:
         raise HTTPException(400,'箱數超出合理範圍')
     c=db()
+    lock_schedule_writes(c)
     x=c.execute('''SELECT x.*,COALESCE(dda.driver_id,dr.driver_id) driver_id
                    FROM deliveries x JOIN daily_routes dr ON dr.id=x.daily_route_id
                    LEFT JOIN delivery_driver_assignments dda ON dda.delivery_id=x.id
@@ -1984,10 +1990,18 @@ async def confirm(did:int,req:Request):
             raise HTTPException(409,'該日日報已鎖定')
         if not proposal and p.get('document_correction_id') is not None:
             raise HTTPException(409,'此數量更正已處理，請重新整理')
-        if not proposal and x['service_date']!=today() and not office_driver_info_submitted(c,did):
+        if (not proposal and x['service_date']!=today() and not office_driver_info_submitted(c,did)
+                and not (current_branch_history_date(x['service_date']) and x['branch_signed_at']
+                         and c.execute(f'SELECT 1 FROM deliveries x WHERE x.id=? AND {BRANCH_RECEIPT_SQL}',(did,)).fetchone())):
             raise HTTPException(409,'僅可完成今日配送簽收或待確認的數量更正')
         if x['status'] not in ('WAITING_DRIVER_CONFIRM','WAITING_DRIVER_RECONFIRM'):
             raise HTTPException(409,'目前狀態不可完成本站')
+        if 'row_version' in p and p['row_version']!=x['row_version']:
+            raise HTTPException(409,'配送資料已更新，請重新載入並核對四項數量')
+        reviewed=delivery_quantities(x)
+        if proposal:
+            reviewed.update({key:proposal[key] for key in DELIVERY_QUANTITY_FIELDS if key in proposal})
+        verify_branch_quantity_review(p,reviewed)
         if proposal:
             if p.get('document_correction_id')!=proposal['id']:
                 raise HTTPException(409,'數量更正待確認，請重新整理並核對更正數量')
@@ -2068,7 +2082,7 @@ def driver_routes_today(req:Request):
     rows=[dict(x) for x in c.execute(f"""SELECT dr.id,dr.service_date,r.code,r.name,dr.driver_id,dr.status,dr.driver_signed_at,dr.driver_signature,dr.secretary_signature,dr.secretary_signed_at,
       (SELECT COUNT(*) FROM deliveries x LEFT JOIN delivery_driver_assignments a ON a.delivery_id=x.id WHERE x.daily_route_id=dr.id AND x.status<>'VOID' AND {OPERATING_DELIVERY_SQL} AND COALESCE(a.driver_id,dr.driver_id)=?) total,
       (SELECT COUNT(*) FROM deliveries x LEFT JOIN delivery_driver_assignments a ON a.delivery_id=x.id WHERE x.daily_route_id=dr.id AND {DRIVER_DONE_SQL} AND COALESCE(a.driver_id,dr.driver_id)=?) completed
-      FROM daily_routes dr JOIN routes r ON r.id=dr.route_id WHERE (dr.service_date=? OR (dr.service_date<? AND dr.status<>'DRIVER_SIGNED' AND {OFFICE_DRIVER_ROUTE_SQL}))
+      FROM daily_routes dr JOIN routes r ON r.id=dr.route_id WHERE (dr.service_date=? OR (dr.service_date<? AND dr.status<>'DRIVER_SIGNED' AND {HISTORICAL_DRIVER_ROUTE_SQL}))
       AND EXISTS(SELECT 1 FROM deliveries x LEFT JOIN delivery_driver_assignments a ON a.delivery_id=x.id WHERE x.daily_route_id=dr.id AND x.status<>'VOID' AND {OPERATING_DELIVERY_SQL} AND COALESCE(a.driver_id,dr.driver_id)=?) ORDER BY r.code""",(s['driver_id'],s['driver_id'],today(),today(),s['driver_id'])).fetchall()]
     for row in rows:
         row['historical']=row['service_date']<today()
@@ -2315,17 +2329,97 @@ async def put_delivery_items(did:int,req:Request):
 async def branch_desktop_login(req:Request):
     raise HTTPException(410,'請使用所屬分館專屬網址或固定 QR Code')
 
+BRANCH_UNSIGNED_STATUSES = ('WAITING_SECRETARY','WAITING_DRIVER','WAITING_BRANCH','LATE_BRANCH_PENDING')
+BRANCH_UNSIGNED_SQL = """status IN ('WAITING_SECRETARY','WAITING_DRIVER','WAITING_BRANCH','LATE_BRANCH_PENDING')
+    AND branch_signed_at IS NULL AND branch_signature IS NULL"""
+
+
+def branch_history_earliest():
+    current=date.fromisoformat(today())
+    serial=current.year*12+current.month-1-11
+    return date(serial//12,serial%12+1,1).isoformat()
+
+
+def branch_ensure_today(c, branch_id):
+    # Generate only the current scheduled day, using the existing calendar and
+    # transaction-safe builder. Never create retrospective or tomorrow tasks.
+    day=today()
+    branch=c.execute('SELECT * FROM branches WHERE id=? AND active=1',(branch_id,)).fetchone()
+    if not branch:
+        return None
+    def lookup():
+        return c.execute('SELECT * FROM deliveries WHERE branch_id=? AND service_date=?',
+                         (branch_id,day)).fetchone()
+    row=lookup()
+    if row is None and branch_expected_on(c,branch,day):
+        rebuild_service_date(c,day)
+        row=lookup()
+    return row if row and row['status']!='VOID' else None
+
+
+def branch_can_sign(c, x):
+    if (x['status'] not in BRANCH_UNSIGNED_STATUSES or x['branch_signed_at']
+            or x['branch_signature'] or not current_branch_history_date(x['service_date'])):
+        return False
+    if x['status']=='LATE_BRANCH_PENDING':
+        # Preserve the established exception for actual driver-deferred receipts.
+        return not office_driver_info_submitted(c,x['id']) or not is_report_locked(c,x['service_date'])
+    if is_report_locked(c,x['service_date']):
+        return False
+    route=c.execute('SELECT * FROM daily_routes WHERE id=?',(x['daily_route_id'],)).fetchone()
+    if not route or route['status']!='ACTIVE' or any(route[k] for k in
+            ('driver_signature','driver_signed_at','secretary_signature','secretary_signed_at')):
+        return False
+    if c.execute('SELECT 1 FROM global_closures WHERE service_date=?',(x['service_date'],)).fetchone():
+        return False
+    exception=c.execute('SELECT exception_type FROM delivery_exceptions WHERE service_date=? AND branch_id=?',
+                        (x['service_date'],x['branch_id'])).fetchone()
+    return not exception or exception['exception_type']=='ADD'
+
+
+def branch_historical_unsigned(c, branch_id):
+    rows=c.execute(f"""SELECT * FROM deliveries WHERE branch_id=? AND service_date>=?
+        AND service_date<? AND {BRANCH_UNSIGNED_SQL} ORDER BY service_date DESC,id DESC""",
+        (branch_id,branch_history_earliest(),today())).fetchall()
+    return [x for x in rows if branch_can_sign(c,x)]
+
+
+def branch_requires_actual_receipt(x):
+    return x['status']!='LATE_BRANCH_PENDING' and (
+        x['status'] in ('WAITING_SECRETARY','WAITING_DRIVER') or x['service_date']<today()
+        or x['outbound_final'] is None)
+
+
+def branch_signed_quantities(c,x):
+    # For pending corrections show the exact quantity snapshot the branch signed;
+    # the final/report values remain unchanged until the driver confirms.
+    quantities=delivery_quantities(x)
+    proposal=pending_document_correction(c,x)
+    if proposal:
+        quantities.update({key:proposal[key] for key in DELIVERY_QUANTITY_FIELDS if key in proposal})
+    return quantities
+
+
+def branch_initial_receipt_quantities(c,x):
+    event=c.execute("""SELECT after_json FROM audit_logs WHERE entity_type='DELIVERY'
+        AND entity_id=? AND action IN ('BRANCH_SIGN','BRANCH_LATE_SIGN') ORDER BY id LIMIT 1""",
+        (str(x['id']),)).fetchone()
+    if event:
+        saved=json.loads(event['after_json'])
+        return {key:saved.get(key) for key in DELIVERY_QUANTITY_FIELDS}
+    return delivery_quantities(x)
+
+
 @app.post('/api/branch-session/verify')
 async def branch_verify(req:Request):
     p=await req.json(); c=db(); b=c.execute('SELECT * FROM branches WHERE access_token_hash=? AND active=1',(thash(p.get('token','')),)).fetchone()
     if not b or not verify_secret(p.get('pin',''),b['pin_hash']):c.close();raise HTTPException(401,'QR或驗證碼錯誤')
-    x=c.execute("SELECT * FROM deliveries WHERE branch_id=? AND service_date=? AND status<>'VOID' ORDER BY id DESC LIMIT 1",(b['id'],today())).fetchone()
+    x=branch_ensure_today(c,b['id'])
     if not x:
-        x=c.execute("""SELECT * FROM deliveries WHERE branch_id=? AND status='LATE_BRANCH_PENDING'
-                         AND branch_signed_at IS NULL AND branch_signature IS NULL
-                         ORDER BY service_date DESC,id DESC LIMIT 1""",(b['id'],)).fetchone()
+        pending=branch_historical_unsigned(c,b['id'])
+        x=pending[0] if pending else None
     raw=secrets.token_urlsafe(32);c.execute('INSERT INTO branch_sessions(token_hash,branch_id,delivery_id,expires_at) VALUES(?,?,?,?)',(thash(raw),b['id'],x['id'] if x else None,future_iso(minutes=30)));c.commit()
-    is_historical_late=bool(x and x['status']=='LATE_BRANCH_PENDING' and x['service_date']<today())
+    is_historical_late=bool(x and x['service_date']<today() and branch_can_sign(c,x))
     result={'session':raw,'branch':b['name'],'service_date':x['service_date'] if x else None,
             'late_pending':bool(x and x['status']=='LATE_BRANCH_PENDING'),
             'historical_late_pending':is_historical_late}
@@ -2454,8 +2548,15 @@ async def update_branch_signer(req:Request,signer_id:int):
 def branch_today(req:Request):
     s=branch_auth(req); c=db()
     try:
-        x=c.execute('SELECT x.*,b.name branch_name,r.code route_code FROM deliveries x JOIN branches b ON b.id=x.branch_id LEFT JOIN daily_routes dr ON dr.id=x.daily_route_id LEFT JOIN routes r ON r.id=dr.route_id WHERE x.id=? AND x.branch_id=?',(s['delivery_id'],s['branch_id'])).fetchone()
         _signer_branch(c,s)
+        if s['delivery_id'] is None:
+            current=branch_ensure_today(c,s['branch_id'])
+            if current:
+                c.execute('UPDATE branch_sessions SET delivery_id=? WHERE token_hash=? AND delivery_id IS NULL',
+                          (current['id'],s['token_hash']))
+                c.commit()
+                s=branch_auth(req)
+        x=c.execute('SELECT x.*,b.name branch_name,r.code route_code FROM deliveries x JOIN branches b ON b.id=x.branch_id LEFT JOIN daily_routes dr ON dr.id=x.daily_route_id LEFT JOIN routes r ON r.id=dr.route_id WHERE x.id=? AND x.branch_id=?',(s['delivery_id'],s['branch_id'])).fetchone()
         if not x or x['status']=='VOID':
             branch=c.execute('SELECT name FROM branches WHERE id=? AND active=1',(s['branch_id'],)).fetchone()
             if not branch: raise HTTPException(403,'分館已停用')
@@ -2465,7 +2566,13 @@ def branch_today(req:Request):
         out=dict(x); out['correction']=dict(corr) if corr else None; out['items']=items
         out['can_correct_document']=can_correct_branch_document(c,x)
         out['office_quantity_draft']=office_quantity_draft(c,x) if out['can_correct_document'] else None
-        if x['status'] in ('WAITING_BRANCH','LATE_BRANCH_PENDING') or out['can_correct_document']:
+        out['today']=today()
+        out['can_sign']=branch_can_sign(c,x)
+        out['requires_actual_receipt']=out['can_sign'] and branch_requires_actual_receipt(x)
+        if x['branch_signed_at'] or x['branch_signature']:
+            out['signed_quantities']=branch_signed_quantities(c,x)
+            out['initial_receipt_quantities']=branch_initial_receipt_quantities(c,x)
+        if out['can_sign'] or out['can_correct_document']:
             out['quantity_sources']=delivery_quantity_sources(c,x)
             out['quantity_history']=branch_quantity_history(c,x)
         proposal=pending_document_correction(c,x)
@@ -2477,15 +2584,16 @@ def branch_today(req:Request):
 def branch_session_tasks(req:Request):
     sess=branch_auth(req)
     c=db()
-    current=c.execute("SELECT id,service_date,status FROM deliveries WHERE branch_id=? AND service_date=? AND status<>'VOID' ORDER BY id DESC LIMIT 1",(sess['branch_id'],today())).fetchone()
-    historical=c.execute("""SELECT id,service_date,status FROM deliveries
-        WHERE branch_id=? AND service_date<? AND status='LATE_BRANCH_PENDING'
-        AND branch_signed_at IS NULL AND branch_signature IS NULL
-        ORDER BY service_date DESC,id DESC""",(sess['branch_id'],today())).fetchall()
-    selected=c.execute("SELECT id,service_date FROM deliveries WHERE id=? AND branch_id=?",(sess['delivery_id'],sess['branch_id'])).fetchone()
-    c.close()
-    return {'today':dict(current) if current else None,'historical':[dict(x) for x in historical],
-            'selected':dict(selected) if selected else None}
+    try:
+        _signer_branch(c,sess)
+        current=branch_ensure_today(c,sess['branch_id'])
+        historical=branch_historical_unsigned(c,sess['branch_id'])
+        selected=c.execute("SELECT id,service_date FROM deliveries WHERE id=? AND branch_id=?",(sess['delivery_id'],sess['branch_id'])).fetchone()
+        summary=lambda x: {key:x[key] for key in ('id','service_date','status')}
+        return {'today':summary(current) if current else None,'historical':[summary(x) for x in historical],
+                'selected':dict(selected) if selected else None}
+    finally:
+        c.close()
 
 @app.get('/api/branch-session/history')
 def branch_session_history(req:Request, month:str|None=None, pending_only:bool=False):
@@ -2503,7 +2611,7 @@ def branch_session_history(req:Request, month:str|None=None, pending_only:bool=F
     c=db()
     try:
         _signer_branch(c,sess)
-        rows=c.execute("""SELECT x.id,x.service_date,x.status,
+        rows=c.execute("""SELECT x.id,x.service_date,x.status,x.branch_id,x.daily_route_id,
             x.document_final,x.document_return_final,x.outbound_final,x.inbound_final,
             x.signer_name,x.correction_signer_name,x.branch_signed_at,x.receipt_at,x.corrected_at,
             x.driver_confirmed_at,x.note_final,CASE WHEN x.branch_signature IS NULL THEN 0 ELSE 1 END branch_signature,r.code route_code,
@@ -2515,18 +2623,19 @@ def branch_session_history(req:Request, month:str|None=None, pending_only:bool=F
             LEFT JOIN drivers driver ON driver.id=dr.driver_id
             LEFT JOIN delivery_driver_assignments da ON da.delivery_id=x.id
             LEFT JOIN drivers owner ON owner.id=da.driver_id
-            WHERE x.branch_id=? AND x.service_date>=? AND x.service_date<? AND x.status<>'VOID'
+            WHERE x.branch_id=? AND x.service_date>=? AND x.service_date<? AND x.service_date<=? AND x.status<>'VOID'
             ORDER BY x.service_date DESC,x.id DESC""",
-            (sess['branch_id'],selected+'-01',end)).fetchall()
+            (sess['branch_id'],selected+'-01',end,today())).fetchall()
         data=[]
         for row in rows:
             item=dict(row)
             item['can_correct_document']=can_correct_branch_document(c,row)
             if pending_document_correction(c,row):
                 item['document_corrections_pending']=True
+                item['signed_quantities']=branch_signed_quantities(c,row)
             item.pop('branch_signature')
-            item['late_pending']=(item['status']=='LATE_BRANCH_PENDING'
-                                  and not item['branch_signed_at'])
+            item['late_pending']=branch_can_sign(c,row) and (
+                item['service_date']<today() or item['status']=='LATE_BRANCH_PENDING')
             if not pending_only or item['late_pending']:
                 data.append(item)
         return {'month':selected,'current_month':current,'previous_month':previous,
@@ -2554,9 +2663,7 @@ def branch_history_signatures(delivery_id:int,req:Request):
     finally: c.close()
 
 def current_branch_history_date(service_date):
-    current=date.fromisoformat(today())
-    serial=current.year*12+current.month-1-11
-    return date(serial//12,serial%12+1,1).isoformat() <= service_date <= current.isoformat()
+    return branch_history_earliest() <= service_date <= today()
 
 
 @app.post('/api/branch-session/select-task')
@@ -2566,10 +2673,10 @@ async def branch_session_select_task(req:Request):
     try: did=int(p.get('delivery_id'))
     except (ValueError,TypeError): raise HTTPException(400,'配送紀錄編號錯誤')
     c=db()
+    _signer_branch(c,sess)
     x=c.execute("SELECT * FROM deliveries WHERE id=? AND branch_id=?",(did,sess['branch_id'])).fetchone()
-    if not x or not (x['service_date']==today() and x['status']!='VOID' or
-        x['service_date']<today() and x['status']=='LATE_BRANCH_PENDING' and not x['branch_signed_at'] and not x['branch_signature']
-        or can_correct_branch_document(c,x)):
+    if not x or not (x['service_date']==today() and x['status']!='VOID'
+        or branch_can_sign(c,x) or can_correct_branch_document(c,x)):
         c.close()
         raise HTTPException(403,'此分館無法選擇該配送紀錄')
     c.execute("UPDATE branch_sessions SET delivery_id=? WHERE token_hash=? AND branch_id=?",(did,sess['token_hash'],sess['branch_id']))
@@ -2601,16 +2708,23 @@ async def branch_sign(req:Request):
 
         late=(x['status']=='LATE_BRANCH_PENDING' and not x['branch_signed_at'] and not x['branch_signature'])
         office_submission=office_driver_info_submitted(c,x['id'])
+        # Network replay: do not overwrite an existing signature; report whether
+        # the saved receipt is the same request (legacy clients still get already_signed).
+        if x['branch_signed_at'] or x['branch_signature']:
+            return {'ok':True,'already_signed':True,'signed_at':x['branch_signed_at'],'status':x['status'],
+                    'submission_match':p.get('signature')==x['branch_signature']
+                     and p.get('quantity_review')==branch_initial_receipt_quantities(c,x)
+                     and p.get('receipt_at')==x['receipt_at']}
         if (not late or office_submission) and is_report_locked(c,x['service_date']):
             raise HTTPException(409,'該日日報已鎖定')
-
-        # 同一分館 session 若因行動網路重送 / 使用者重複點擊，在第一筆已成功簽名後再次送達，
-        # 視為 idempotent success；不重新寫入、不修改既有已簽資料。
-        if x['branch_signed_at'] or x['branch_signature']:
-            signed_at=x['branch_signed_at']
-            return {'ok':True,'already_signed':True,'signed_at':signed_at,'status':x['status']}
-        if x['status'] not in ('WAITING_BRANCH','LATE_BRANCH_PENDING'):
+        if not branch_can_sign(c,x):
             raise HTTPException(409,'此筆目前不是可簽收狀態')
+        independent=branch_requires_actual_receipt(x)
+        if independent:
+            if p.get('actual_received') is not True:
+                raise HTTPException(400,'請確認已實際完成本站交接，才能簽收')
+            if not p.get('receipt_at') or not x['service_date']<=receipt_at[:10]<=today():
+                raise HTTPException(400,'請依實際交接日期填寫簽收時間')
 
         if 'row_version' in p and p['row_version']!=x['row_version']:
             raise HTTPException(409,'配送資料已更新，請重新整理後再簽收')
@@ -2624,17 +2738,24 @@ async def branch_sign(req:Request):
         if quantities['document'] is None:
             raise HTTPException(400,'請填寫公文－總館送出實收數量（無公文請填 0）')
 
+        if independent and any(value is None for value in quantities.values()):
+            raise HTTPException(400,'請核實四項收送數量，沒有請填 0')
+        if independent and 'quantity_review' not in p:
+            raise HTTPException(400,'請先核對四項數量')
         note=p.get('note',x['note_final'])
         signer,signature=_selected_signing_identity(c,sess,p)
         # Initial receipt fields may be filled in at first signing. Changes to
         # quantities already recorded before deferred signing require review.
         proposed={
             key:value for key,value in quantities.items() if value!=before[key]
-            and (key=='document' or (late and before[key] is not None))
+            and (independent or key=='document' or (late and before[key] is not None))
         }
         effective=quantities | {key:before[key] for key in proposed}
         if proposed:
-            reason=branch_document_reason(p)
+            # Initial independent counts are not corrections of prefilled data.
+            # Only changed existing values require a human explanation.
+            reason=(branch_document_reason(p) if not independent or any(before[key] is not None for key in proposed)
+                    else '分館實際交接後補填，待司機複核')
             audit(c,'BRANCH',sess['branch_id'],'BRANCH','BRANCH_DOCUMENT_PROPOSED','DELIVERY',x['id'],
                   before=before | {'document_original':x['document_original']},
                   after=proposed | {'signer':signer,'signer_id':p['signer_id'],
@@ -2644,6 +2765,9 @@ async def branch_sign(req:Request):
         needs_driver=not late or bool(proposed) or office_submission
         next_status='WAITING_DRIVER_CONFIRM' if needs_driver else 'STOP_COMPLETED'
         action='BRANCH_LATE_SIGN' if late else 'BRANCH_SIGN'
+        if needs_driver:
+            audit(c,'BRANCH',sess['branch_id'],'BRANCH','BRANCH_RECEIPT_PENDING','DAILY_ROUTE',
+                  x['daily_route_id'],after={'delivery_id':x['id'],'service_date':x['service_date']})
 
         if late:
             c.execute(
@@ -2675,12 +2799,13 @@ async def branch_sign(req:Request):
                 'signer':signer,
                 'signer_id':p['signer_id'],
                 'late':late,
+                'independent':independent,
                 'receipt_at':receipt_at
             }
         )
         c.commit()
         await publish({'type':'delivery.updated','id':x['id']})
-        return {'ok':True,'late':late,'driver_reconfirm_required':needs_driver}
+        return {'ok':True,'late':late,'driver_reconfirm_required':needs_driver,'delivery_id':x['id'],'signed_at':signed_at,'receipt_at':receipt_at}
     except Exception:
         c.rollback()
         raise
@@ -4081,7 +4206,7 @@ async def segment_sign(rid:int,req:Request):
         lock_schedule_writes(c)
         dr=c.execute('SELECT * FROM daily_routes WHERE id=?',(rid,)).fetchone()
         if not dr or (dr['service_date']!=today() and not c.execute(f'''SELECT 1 FROM daily_routes dr
-            WHERE dr.id=? AND dr.service_date<? AND {OFFICE_DRIVER_ROUTE_SQL}''',(rid,today())).fetchone()):
+            WHERE dr.id=? AND dr.service_date<? AND {HISTORICAL_DRIVER_ROUTE_SQL}''',(rid,today())).fetchone()):
             raise HTTPException(404,'找不到可簽名的配送路線')
         if dr['secretary_signed_at'] or is_report_locked(c,dr['service_date']):raise HTTPException(409,'路線已簽核或日報已鎖定')
         assigned=c.execute(f"""SELECT COUNT(*) n,SUM(CASE WHEN {DRIVER_DONE_SQL} THEN 1 ELSE 0 END) done FROM deliveries x LEFT JOIN delivery_driver_assignments a ON a.delivery_id=x.id WHERE x.daily_route_id=? AND x.status<>'VOID' AND {OPERATING_DELIVERY_SQL} AND COALESCE(a.driver_id,?)=?""",(rid,dr['driver_id'],s['driver_id'])).fetchone()
