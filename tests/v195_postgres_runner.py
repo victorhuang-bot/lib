@@ -33,6 +33,7 @@ from test_disabled_receipts import DisabledReceiptCases
 from test_office_driver_info import OfficeDriverInfoCases
 from test_driver_login import DriverLoginCases
 from test_branch_independent_receipt import IndependentReceiptCases
+from test_historical_office_signing import HistoricalOfficeSigningCases
 from fastapi.testclient import TestClient
 from app import main
 import psycopg
@@ -126,6 +127,10 @@ class PostgreSQLIndependentReceiptTests(IndependentReceiptCases, PostgreSQLDocum
     pass
 
 
+class PostgreSQLHistoricalOfficeSigningTests(HistoricalOfficeSigningCases, PostgreSQLFixture):
+    pass
+
+
 class PostgreSQLDriverLoginTests(DriverLoginCases, PostgreSQLFixture):
     pass
 
@@ -144,7 +149,7 @@ def run():
             subprocess.run([str(binary/'pg_ctl'),'-D',str(data),'-l',str(root/'postgres.log'),
                             '-o',f"-h '' -k {sock} -p 55495",'-w','start'],check=True,stdout=subprocess.DEVNULL)
             started=True;PostgreSQLFixture.socket_dir=sock
-            test_classes=(PostgreSQLManualTests, PostgreSQLOfficeDriverInfoTests, PostgreSQLDriverLoginTests, PostgreSQLIndependentReceiptTests)
+            test_classes=(PostgreSQLManualTests, PostgreSQLOfficeDriverInfoTests, PostgreSQLDriverLoginTests, PostgreSQLIndependentReceiptTests, PostgreSQLHistoricalOfficeSigningTests)
             suite=unittest.TestSuite(unittest.defaultTestLoader.loadTestsFromTestCase(cls) for cls in test_classes)
             result=unittest.TextTestRunner(verbosity=2).run(suite)
             report={'engine':'PostgreSQL','version':PostgreSQLManualTests.version,

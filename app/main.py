@@ -3153,13 +3153,9 @@ def secretary_sign_status(req:Request, service_date:str|None=None, route:str|Non
     try: date.fromisoformat(dte)
     except Exception: raise HTTPException(400,'日期格式錯誤')
     c=db()
-    params=[dte]
-    route_sql=''
-    if route:
-        route_sql=' AND r.code=?'
-        params.append(str(route))
     rows=[dict(x) for x in c.execute(f"""SELECT dr.id,CASE WHEN {OFFICE_DRIVER_ROUTE_SQL} THEN 1 ELSE 0 END office_backfill,r.code,r.name,d.name driver_name,dr.status,dr.driver_signed_at,dr.driver_signature,dr.secretary_signature,dr.secretary_signed_at,
         (SELECT COUNT(*) FROM deliveries x WHERE x.daily_route_id=dr.id AND {PENDING_DOCUMENT_SQL}) document_corrections_pending,
+        (SELECT COUNT(*) FROM deliveries x WHERE x.daily_route_id=dr.id AND x.status<>'VOID' AND {OPERATING_DELIVERY_SQL} AND x.document_final IS NULL) missing_documents,
         (SELECT COUNT(*) FROM deliveries x WHERE x.daily_route_id=dr.id AND x.status<>'VOID' AND {OPERATING_DELIVERY_SQL}) total,
         (SELECT COUNT(*) FROM deliveries x WHERE x.daily_route_id=dr.id AND {DRIVER_DONE_SQL}) completed,
         (SELECT COALESCE(SUM({REPORT_DOCUMENT_SQL}),0) FROM deliveries x WHERE x.daily_route_id=dr.id AND x.status<>'VOID' AND {OPERATING_DELIVERY_SQL}) document_total,
@@ -3170,17 +3166,37 @@ def secretary_sign_status(req:Request, service_date:str|None=None, route:str|Non
         (SELECT COUNT(*) FROM deliveries x WHERE x.daily_route_id=dr.id AND x.status='LATE_BRANCH_PENDING') late_pending,
         (SELECT COUNT(*) FROM deliveries x WHERE x.daily_route_id=dr.id AND x.status='ADMIN_CLOSED') admin_closed
         FROM daily_routes dr JOIN routes r ON r.id=dr.route_id LEFT JOIN drivers d ON d.id=dr.driver_id
-        WHERE dr.service_date=? {route_sql} ORDER BY {route_code_order()}""",tuple(params)).fetchall()]
+        WHERE dr.service_date=? ORDER BY {route_code_order()}""",(dte,)).fetchall()]
     report=c.execute('SELECT * FROM daily_reports WHERE service_date=?',(dte,)).fetchone()
+    current_day=today()
+    locked=bool(report and report['status']=='LOCKED')
+    amending=bool(report and report['status']=='AMENDING')
     for route_row in rows:
         revisions=office_document_revisions(c,'DAILY_ROUTE',route_row['id'])
         route_row['review_revision']=revisions[0]['id'] if revisions else None
+        reason=None
+        if dte>current_day: reason='未來配送日尚不可簽核'
+        elif locked: reason='該日日報已鎖定'
+        elif route_row['secretary_signature'] is not None or route_row['secretary_signed_at'] is not None: reason='已有總館簽核紀錄'
+        elif not route_row['total']: reason='本路線沒有配送資料'
+        elif amending and not revisions: reason='此路線無待複核的公文更正'
+        elif route_row['document_corrections_pending']: reason='尚有分館數量更正待司機確認'
+        elif route_row['status']!='DRIVER_SIGNED': reason='尚待司機完成路線簽名'
+        elif route_row['missing_documents']: reason='尚有公文－總館送出數量未填'
+        route_row['office_sign_block_reason']=reason
+        route_row['can_office_sign']=reason is None
     revisions=office_document_revisions(c,'DAY',dte)
+    day_pending=bool(c.execute(f"SELECT 1 FROM deliveries x WHERE x.service_date=? AND {PENDING_DOCUMENT_SQL}",(dte,)).fetchone())
     c.close()
+    # Route filtering is display-only: final approval always covers the entire day.
     active=[r for r in rows if r['total']>0]
-    return {'service_date':dte,'routes':rows,'all_required_routes_signed':bool(active) and all(r['status']=='DRIVER_SIGNED' and not r['document_corrections_pending'] for r in active),
-            'all_required_routes_office_signed':bool(active) and all(r['status']=='DRIVER_SIGNED' and r['secretary_signature'] and not r['document_corrections_pending'] for r in active),
-            'report':dict(report) if report else None,'review_revision':revisions[0]['id'] if revisions else None}
+    driver_signed=bool(active) and all(r['status']=='DRIVER_SIGNED' and not r['document_corrections_pending'] for r in active)
+    office_signed=driver_signed and all(r['secretary_signature'] for r in active)
+    can_final_sign=bool(dte<=current_day and office_signed and not day_pending and not locked and
+                        not (report and any(report[k] is not None for k in ('secretary_signature','secretary_signed_at','locked_at'))))
+    return {'service_date':dte,'today':current_day,'routes':[r for r in rows if not route or str(r['code'])==str(route)],
+            'all_required_routes_signed':driver_signed,'all_required_routes_office_signed':bool(office_signed),
+            'can_final_sign':can_final_sign,'report':dict(report) if report else None,'review_revision':revisions[0]['id'] if revisions else None}
 
 @app.get('/api/routes/{rid}/signed-summary')
 def route_signed_summary(rid:int,req:Request):
@@ -3202,6 +3218,7 @@ async def secretary_route_sign(rid:int,req:Request):
         lock_schedule_writes(c)
         dr=c.execute("SELECT * FROM daily_routes WHERE id=?",(rid,)).fetchone()
         if not dr: raise HTTPException(404)
+        if dr['service_date']>today(): raise HTTPException(409,'未來配送日尚不可簽核')
         rep=c.execute('SELECT status FROM daily_reports WHERE service_date=?',(dr['service_date'],)).fetchone()
         if rep and rep['status']=='LOCKED':
             raise HTTPException(409,'該日日報已鎖定')
@@ -3242,13 +3259,14 @@ async def final_sign(req:Request):
     try:
         lock_schedule_writes(c)
         day=p.get('service_date') or today()
+        try: day=date.fromisoformat(day).isoformat()
+        except (TypeError, ValueError): raise HTTPException(400,'日期格式錯誤')
+        if day>today(): raise HTTPException(409,'未來配送日尚不可簽核')
         report=c.execute('SELECT * FROM daily_reports WHERE service_date=?',(day,)).fetchone()
-        if day!=today() and (not report or report['status']!='AMENDING'):
-            raise HTTPException(409,'僅可簽核今日或待重新複核的日報')
         if report and (report['status']=='LOCKED' or any(report[k] is not None for k in ('secretary_signature','secretary_signed_at','locked_at'))):
             raise HTTPException(409,'日報已有簽核或鎖定紀錄，不可覆寫')
         active=c.execute(f"""SELECT dr.id,dr.status FROM daily_routes dr WHERE dr.service_date=? AND EXISTS(SELECT 1 FROM deliveries x WHERE x.daily_route_id=dr.id AND x.status<>'VOID' AND {OPERATING_DELIVERY_SQL})""",(day,)).fetchall()
-        if not active: raise HTTPException(409,'今日沒有配送路線')
+        if not active: raise HTTPException(409,'所選日期沒有配送路線')
         if c.execute(f"SELECT 1 FROM deliveries x WHERE x.service_date=? AND {PENDING_DOCUMENT_SQL}",(day,)).fetchone():
             raise HTTPException(409,'尚有分館公文更正待司機確認')
         if any(x['status']!='DRIVER_SIGNED' for x in active): raise HTTPException(409,'尚有配送路線未完成司機簽名')

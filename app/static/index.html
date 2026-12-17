@@ -183,8 +183,8 @@
   <div id="pendingAssistSummary" class="muted">可依今日或本月直接開啟待補簽分館明細。</div>
 </div></section>
 <section id="reports" class="hidden"><div class="grid" style="display:block"><div class="card" style="margin-bottom:18px"><h2 id="routeReportTitle">路線總表 / 三方簽核</h2>
-<div class="toolbar"><label>查詢日期 <input id="routeReportDate" type="date"></label><label>路線 <select id="routeReportRoute"><option value="">全部路線</option><option value="1">1線</option><option value="2">2線</option><option value="3">3線</option><option value="4">4線</option><option value="5">5線</option><option value="6">6線</option></select></label><button class="btn alt small" onclick="loadSignStatus()">查詢</button><span id="routeReportReadonlyHint" class="muted"></span></div>
-<button class="btn alt small" onclick="showPendingDetails({service_date:(document.querySelector('#routeReportDate')?.value||new Date().toISOString().slice(0,10)),route:(document.querySelector('#routeReportRoute')?.value||undefined)})">查看所選日期待補簽分館</button><p class="muted">分館可當日簽收；若分館無法當日簽名，司機可先標記「運送完成・待分館補簽」並完成路線簽名，總館亦可先完成簽核。未曾簽名的分館資料之後可補填一次，且不需司機再次確認。</p><div id="routeSignReminder" class="notice" role="status" style="margin:12px 0"></div><div id="routeSignStatus" style="overflow-x:auto;max-width:100%"></div><div id="routeOfficeSignatureHost"></div><div id="dailyGrandTotal" class="notice hidden"></div><div id="routeDetailHost"></div><div id="secretarySignBox" class="hidden"><h3>總館－今日路線總表最終簽名</h3><p class="muted">待補簽分館不阻擋今日簽核；已簽名資料仍維持鎖定，未曾簽名的待補資料可於之後補填一次。</p><canvas id="secSig" width="650" height="180" style="width:100%;border:2px dashed #b8c0cc;border-radius:12px;touch-action:none"></canvas><div class="toolbar"><button class="btn alt" onclick="clearSig('secSig')">清除簽名</button><button class="btn" onclick="secretaryFinalSign()">確認今日路線總表並完成最終簽名</button></div></div><div id="reportLocked" class="ok hidden"></div></div><div style="width:100%"><div class="card"><div class="sectiontitle"><div><h2>本月日期 / 路線累積</h2><button class="btn alt small" onclick="showPendingDetails({month:(document.querySelector('#monthlyCumulativeMonth')?.value||new Date().toISOString().slice(0,7))})">查看本月待補簽分館</button><p class="muted">依配送日期列出 1～6 線的公文－總館送出、公文－分館送出、圖書－倉庫送出、圖書－分館送出；月底自動結算，下個月重新累積。分館補簽後會自動更新。</p></div><div class="toolbar"><input type="month" id="monthlyCumMonth" onchange="loadMonthlyRouteSummary()"><button class="btn" onclick="downloadMonthlyBoxes()">下載圖書箱數核銷 Excel</button></div></div><p id="monthlyRouteDesktopHint" class="muted" style="font-size:13px">↔ 可在下方表格左右滑動，日期欄固定。</p><div id="monthlyRouteMobileControls"><label for="monthlyRouteMobileSelect">選擇路線</label> <select id="monthlyRouteMobileSelect" onchange="renderMonthlyRouteMobile()" aria-label="選擇月報路線"></select></div><div id="monthlyRouteMobile" aria-live="polite"></div><div id="monthlyRouteSummary" role="region" aria-label="月份各路線累積報表，可左右滑動" tabindex="0" style="overflow-x:auto;max-width:100%;-webkit-overflow-scrolling:touch"><div class="muted">載入中…</div></div></div>
+<div class="toolbar"><label>查詢日期 <input id="routeReportDate" type="date" onchange="loadSignStatus()"></label><label>路線 <select id="routeReportRoute" onchange="loadSignStatus()"><option value="">全部路線</option><option value="1">1線</option><option value="2">2線</option><option value="3">3線</option><option value="4">4線</option><option value="5">5線</option><option value="6">6線</option></select></label><label><input id="routeOfficePendingOnly" type="checkbox" onchange="loadSignStatus()"> 只看待總館簽核</label><button class="btn alt small" onclick="loadSignStatus()">查詢</button><span id="routeReportReadonlyHint" class="muted"></span></div>
+<button class="btn alt small" onclick="showPendingDetails({service_date:(document.querySelector('#routeReportDate')?.value||new Date().toISOString().slice(0,10)),route:(document.querySelector('#routeReportRoute')?.value||undefined)})">查看所選日期待補簽分館</button><p class="muted">分館可當日簽收；若分館無法當日簽名，司機可先標記「運送完成・待分館補簽」並完成路線簽名，總館亦可先完成簽核。未曾簽名的分館資料之後可補填一次，且不需司機再次確認。</p><div id="routeSignReminder" class="notice" role="status" style="margin:12px 0"></div><div id="routeSignStatus" style="overflow-x:auto;max-width:100%"></div><div id="routeOfficeSignatureHost"></div><div id="dailyGrandTotal" class="notice hidden"></div><div id="routeDetailHost"></div><div id="secretarySignBox" class="hidden"><h3 id="finalSignTitle">總館－路線總表最終簽名</h3><p class="muted">待補簽分館不阻擋路線簽核；已簽名資料仍維持鎖定，未曾簽名的待補資料可於之後補填一次。</p><canvas id="secSig" width="650" height="180" style="width:100%;border:2px dashed #b8c0cc;border-radius:12px;touch-action:none"></canvas><div class="toolbar"><button class="btn alt" onclick="clearSig('secSig')">清除簽名</button><button class="btn" onclick="secretaryFinalSign()">確認所選日期路線總表並完成最終簽名</button></div></div><div id="reportLocked" class="ok hidden"></div></div><div style="width:100%"><div class="card"><div class="sectiontitle"><div><h2>本月日期 / 路線累積</h2><button class="btn alt small" onclick="showPendingDetails({month:(document.querySelector('#monthlyCumulativeMonth')?.value||new Date().toISOString().slice(0,7))})">查看本月待補簽分館</button><p class="muted">依配送日期列出 1～6 線的公文－總館送出、公文－分館送出、圖書－倉庫送出、圖書－分館送出；月底自動結算，下個月重新累積。分館補簽後會自動更新。</p></div><div class="toolbar"><input type="month" id="monthlyCumMonth" onchange="loadMonthlyRouteSummary()"><button class="btn" onclick="downloadMonthlyBoxes()">下載圖書箱數核銷 Excel</button></div></div><p id="monthlyRouteDesktopHint" class="muted" style="font-size:13px">↔ 可在下方表格左右滑動，日期欄固定。</p><div id="monthlyRouteMobileControls"><label for="monthlyRouteMobileSelect">選擇路線</label> <select id="monthlyRouteMobileSelect" onchange="renderMonthlyRouteMobile()" aria-label="選擇月報路線"></select></div><div id="monthlyRouteMobile" aria-live="polite"></div><div id="monthlyRouteSummary" role="region" aria-label="月份各路線累積報表，可左右滑動" tabindex="0" style="overflow-x:auto;max-width:100%;-webkit-overflow-scrolling:touch"><div class="muted">載入中…</div></div></div>
 <div class="card" id="monthlyRouteCumCard" style="margin-bottom:18px">
   <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
     <div><h2>查詢月份路線總計</h2>
@@ -633,59 +633,80 @@ function localToday(){
 function initRouteHistoryFilters(){
   if(routeReportDate&&!routeReportDate.value)routeReportDate.value=localToday();
 }
+let signStatusRequest=0;
+let loadedSignDay='';
 async function loadSignStatus(){
   initRouteHistoryFilters();
   const d=routeReportDate?.value||localToday();
   const rc=routeReportRoute?.value||'';
-  const qs=new URLSearchParams({service_date:d});if(rc)qs.set('route',rc);
-  let x=await api('/api/secretary/sign-status?'+qs.toString());
+  const pendingOnly=!!document.getElementById('routeOfficePendingOnly')?.checked;
+  const request=++signStatusRequest;
+  if(loadedSignDay!==d){
+    routeOfficeSignatureHost.innerHTML='';routeDetailHost.innerHTML='';
+    secretarySignBox.classList.add('hidden');routeSignStatus.innerHTML='<p class="muted">載入中…</p>';
+  }
+  // Always fetch the entire day's status; route and pending filters affect only display.
+  let x;
+  try{x=await api('/api/secretary/sign-status?service_date='+encodeURIComponent(d))}
+  catch(e){if(request===signStatusRequest){secretarySignBox.classList.add('hidden');routeOfficeSignatureHost.innerHTML='';routeSignStatus.innerHTML='<p class="muted">無法取得簽核狀態，請重新查詢。</p>';alert(e.message)}return}
+  if(request!==signStatusRequest||d!==(routeReportDate?.value||localToday()))return;
+  loadedSignDay=d;
   const active=x.routes.filter(r=>r.total>0);
-  const isToday=d===localToday();
+  const visible=active.filter(r=>(!rc||String(r.code)===rc)&&(!pendingOnly||!r.secretary_signed_at&&!r.secretary_signature));
+  const isToday=d===x.today;
+  const isFuture=d>x.today;
   const amending=x.report?.status==='AMENDING';
-  const backfilled=active.some(r=>r.office_backfill);
+  const locked=x.report?.status==='LOCKED';
+  const canApprove=['SECRETARY','SECRETARIAT'].includes(me.role);
   routeReportTitle.textContent=`${d} 路線總表 / 三方簽核`;
-  routeReportReadonlyHint.textContent=amending?'數量更正後須重新複核、簽名並鎖定日報。':isToday?'今日資料可依既有流程簽核；查看原始資料仍為唯讀。':backfilled?'已開放歷史補填路線的總館簽核。':'歷史日期：唯讀查詢，不提供直接修改或補簽。';
+  routeReportReadonlyHint.textContent=locked?'日報已鎖定，原始資料維持唯讀。':isFuture?'未來配送日尚不可簽核。':amending?'數量更正後須重新複核、簽名並鎖定日報。':isToday?'今日資料可依既有流程簽核；查看原始資料仍為唯讀。':'歷史配送日可補簽未完成的總館簽核；原始資料維持唯讀。';
   routeSignStatus.innerHTML='<table style="min-width:1180px;table-layout:auto"><tr><th>路線</th><th>司機</th><th>運送完成</th><th>分館簽收</th><th>待補</th><th>行政結案</th><th>公文－總館送出</th><th>公文－分館送出</th><th>圖書－倉庫送出</th><th>圖書－分館送出</th><th>司機簽名</th><th>總館簽核</th><th style="min-width:250px">操作</th></tr>'+
-    active.map(r=>`<tr><td>${r.code}線</td><td>${r.driver_name||'—'}</td><td>${r.completed}/${r.total}</td><td>${r.branch_signed||0}/${r.total}</td><td>${r.late_pending||0}</td><td>${r.admin_closed||0}</td><td>${r.document_total||0}${r.document_corrections_pending?'<br>數量更正待確認 '+r.document_corrections_pending+' 筆':''}</td><td>${r.document_return_total||0}</td><td>${r.outbound_total||0}</td><td>${r.inbound_total||0}</td><td>${r.driver_signed_at?`✅ ${fmtDateTime(r.driver_signed_at)}`:'—'}</td><td>${r.secretary_signed_at?`✅ ${fmtDateTime(r.secretary_signed_at)}`:'—'}</td><td style="min-width:250px"><button class="btn alt small" style="width:100%" onclick="viewRouteSummary(${r.id},true)">查看原始分館／簽名</button>${(isToday||r.review_revision||r.office_backfill)&&!r.document_corrections_pending&&['SECRETARY','SECRETARIAT'].includes(me.role)&&!r.secretary_signed_at?`<button class="btn small" style="width:100%;margin-top:8px" onclick="openOfficeRouteSign(${r.id})">${r.driver_signed_at?'總館路線簽核':'查看簽核條件'}</button>`:''} </td></tr>`).join('')+'</table>';
-  const unsigned=active.filter(r=>!r.secretary_signed_at);
-  const awaitingDriver=unsigned.filter(r=>!r.driver_signed_at);
-  const ready=unsigned.filter(r=>r.driver_signed_at);
-  routeSignReminder.textContent=amending?'請先複核並簽核受影響路線，再重新簽署日報。':!isToday&&!backfilled?'歷史日期僅供查看，不提供補簽。':!['SECRETARY','SECRETARIAT'].includes(me.role)?'目前帳號僅能查看；請使用總館秘書帳號簽核。':unsigned.length===0&&active.length?'所有路線均已完成總館路線簽核。請在下方進行總館最終簽名；如已鎖定則無須重簽。':`總館簽核提醒：${ready.length} 條路線已有司機簽名可進行總館簽核；${awaitingDriver.length} 條尚待司機簽名；${unsigned.length} 條尚未完成總館簽核。請使用表格最右側按鈕。所有路線完成後，下方才會顯示總館最終簽名。`;
+    visible.map(r=>`<tr><td>${r.code}線</td><td>${r.driver_name||'—'}</td><td>${r.completed}/${r.total}</td><td>${r.branch_signed||0}/${r.total}</td><td>${r.late_pending||0}</td><td>${r.admin_closed||0}</td><td>${r.document_total||0}${r.document_corrections_pending?'<br>數量更正待確認 '+r.document_corrections_pending+' 筆':''}</td><td>${r.document_return_total||0}</td><td>${r.outbound_total||0}</td><td>${r.inbound_total||0}</td><td>${r.driver_signed_at?`✅ ${fmtDateTime(r.driver_signed_at)}`:'—'}</td><td>${r.secretary_signed_at?`✅ ${fmtDateTime(r.secretary_signed_at)}`:'—'}</td><td style="min-width:250px"><button class="btn alt small" style="width:100%" onclick="viewRouteSummary(${r.id},true)">查看原始分館／簽名</button>${canApprove&&r.can_office_sign?`<button class="btn small" style="width:100%;margin-top:8px" onclick="openOfficeRouteSign(${r.id})">${isToday?'總館路線簽核':'總館補簽'}</button>`:canApprove&&!r.secretary_signed_at&&r.office_sign_block_reason?`<div class="muted">${escapeDriverText(r.office_sign_block_reason)}</div>`:''} </td></tr>`).join('')+'</table>';
+  if(!visible.length)routeSignStatus.innerHTML='<p class="muted">所選條件沒有路線紀錄。</p>';
+  const unsigned=active.filter(r=>!r.secretary_signed_at&&!r.secretary_signature);
+  const awaitingDriver=unsigned.filter(r=>r.status!=='DRIVER_SIGNED');
+  const ready=unsigned.filter(r=>r.can_office_sign);
+  routeSignReminder.textContent=locked?'本日日報已完成總館最終簽核並鎖定。':isFuture?'未來配送日尚不可簽核。':!canApprove?'目前帳號僅能查看；請使用總館秘書帳號簽核。':!active.length?'所選日期沒有配送路線。':x.can_final_sign?'所有路線均已完成總館路線簽核。請在下方進行所選日期的最終簽名。':amending?'請先複核並簽核受影響路線，再重新簽署日報。':`總館簽核提醒：${ready.length} 條路線可進行總館簽核；${awaitingDriver.length} 條尚待司機簽名；${unsigned.length} 條尚未完成總館簽核。所有路線完成後，下方才會顯示最終簽名。`;
   const gd=active.reduce((a,r)=>({d:a.d+(r.document_total||0),dr:a.dr+(r.document_return_total||0),o:a.o+(r.outbound_total||0),i:a.i+(r.inbound_total||0)}),{d:0,dr:0,o:0,i:0});
   dailyGrandTotal.classList.toggle('hidden',!active.length);
   dailyGrandTotal.textContent=`${d} 全部路線總計：公文－總館送出 ${gd.d}｜公文－分館送出 ${gd.dr}｜圖書－倉庫送出 ${gd.o}｜圖書－分館送出 ${gd.i}`;
-  const locked=x.report&&x.report.status==='LOCKED';
   reportLocked.classList.toggle('hidden',!locked);
-  secretarySignBox.classList.toggle('hidden',(!isToday&&!amending)||locked||!['SECRETARY','SECRETARIAT'].includes(me.role)||!x.all_required_routes_office_signed);
+  const canFinal=canApprove&&x.can_final_sign===true;
+  secretarySignBox.classList.toggle('hidden',!canFinal);
   if(locked)reportLocked.innerHTML=`${d} 日報已於 ${fmtDateTime(x.report.locked_at||x.report.secretary_signed_at)} 完成總館最終簽名。`;
-  if((isToday||amending)&&!locked&&x.all_required_routes_office_signed&&['SECRETARY','SECRETARIAT'].includes(me.role)){
-    const canvas=document.getElementById('secSig');
-    const revision=String(x.review_revision??'');
-    if(canvas.dataset.date!==d||canvas.dataset.revision!==revision){
-      canvas.getContext('2d').clearRect(0,0,canvas.width,canvas.height);
-    }
-    canvas.dataset.date=d;
-    canvas.dataset.revision=revision;
+  const canvas=document.getElementById('secSig');
+  const revision=String(x.review_revision??'');
+  if(!canFinal||canvas.dataset.date!==d||canvas.dataset.revision!==revision){
+    canvas.getContext('2d').clearRect(0,0,canvas.width,canvas.height);
+  }
+  canvas.dataset.date=canFinal?d:'';
+  canvas.dataset.revision=canFinal?revision:'';
+  if(canFinal){
+    document.getElementById('finalSignTitle').textContent=`總館－${d} 路線總表最終簽名`;
     setTimeout(()=>setupCanvas('secSig'),20);
   }
 }
 
 async function openOfficeRouteSign(id){
   try{
-    const x=await api('/api/secretary/sign-status?service_date='+encodeURIComponent(routeReportDate?.value||localToday()));
+    const d=routeReportDate?.value||localToday();
+    const x=await api('/api/secretary/sign-status?service_date='+encodeURIComponent(d));
+    if(d!==(routeReportDate?.value||localToday()))return;
     const r=x.routes.find(v=>v.id===id);
     if(!r)throw Error('找不到所選日期路線');
     if(r.secretary_signed_at)throw Error('本路線已完成總館簽核');
     const host=document.getElementById('routeOfficeSignatureHost');
-    if(!r.driver_signed_at){host.innerHTML='<div class="notice">本路線尚待司機完成路線簽名，完成後才能總館簽核。</div>';host.scrollIntoView({behavior:'smooth'});return}
-    host.innerHTML='<div class="card"><h3>第 '+r.code+' 線｜總館路線簽核</h3><p class="notice">請核對本線四項數量，確認所有公文－總館送出數量已填妥。此簽名不同於當日總館最終簽名。</p><canvas id="officeRouteSig" width="650" height="180" style="width:100%;border:2px dashed #b8c0cc;border-radius:12px;touch-action:none"></canvas><div class="toolbar"><button class="btn alt" onclick="clearSig(\'officeRouteSig\')">清除簽名</button><button class="btn" onclick="submitOfficeRouteSign('+id+')">確認並簽核本路線</button><button class="btn alt" onclick="routeOfficeSignatureHost.innerHTML=\'\'">取消</button></div></div>';
+    if(!r.can_office_sign)throw Error(r.office_sign_block_reason||'目前不可簽核');
+    host.innerHTML='<div class="card"><h3>'+d+'｜第 '+escapeDriverText(r.code)+' 線｜總館路線簽核</h3><p class="notice">請核對本線四項數量，確認所有公文－總館送出數量已填妥。此簽名不同於當日總館最終簽名。</p><canvas id="officeRouteSig" width="650" height="180" style="width:100%;border:2px dashed #b8c0cc;border-radius:12px;touch-action:none"></canvas><div class="toolbar"><button class="btn alt" onclick="clearSig(\'officeRouteSig\')">清除簽名</button><button class="btn" onclick="submitOfficeRouteSign('+id+')">確認並簽核本路線</button><button class="btn alt" onclick="routeOfficeSignatureHost.innerHTML=\'\'">取消</button></div></div>';
     document.getElementById('officeRouteSig').dataset.revision=r.review_revision??'';
+    document.getElementById('officeRouteSig').dataset.date=d;
     setupCanvas('officeRouteSig');host.scrollIntoView({behavior:'smooth'});
   }catch(e){alert(e.message)}
 }
 async function submitOfficeRouteSign(id){
   const c=document.getElementById('officeRouteSig');if(!c)return;
-  if(!confirm('確認本路線資料已核對無誤並完成總館路線簽核？'))return;
+  if(c.dataset.date!==(routeReportDate?.value||localToday())){alert('選擇日期已變更，請重新開啟簽核。');return}
+  if(!confirm('確認 '+c.dataset.date+' 本路線資料已核對無誤並完成總館路線簽核？'))return;
   try{const result=await api('/api/routes/'+id+'/secretary-sign',{method:'POST',body:JSON.stringify({signature:c.toDataURL('image/png'),review_revision:Number(c.dataset?.revision)||null})});routeOfficeSignatureHost.innerHTML='';await loadSignStatus();alert(result.already_signed===true?'此路線已完成簽核，原簽名及時間均已保留':'簽核完成')}catch(e){alert(e.message)}
 }
 function escapeDriverText(value){return String(value??'').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));}
@@ -703,7 +724,7 @@ async function viewRouteSummary(id,readonly=true){
       ${x.stops.map(s=>`<tr><td>${s.branch_name}<br><span class="muted">${s.branch_code}</span></td><td>${s.document_corrections_pending?'數量更正待確認':s.late_signed?'補簽完成 ✓':(s.status==='ADMIN_CLOSED'?'管理者結案／未取得分館簽名':statusText(s.status))}${s.admin_close_reason?`<br><span class="muted">${s.admin_close_reason}</span>`:''}</td><td>${s.document_final??'—'}</td><td>${s.document_return_final??'—'}</td><td>${s.outbound_final??'—'}</td><td>${s.inbound_final??'—'}</td><td>${s.note_final||'—'}</td><td>${fmtDateTime(s.receipt_at)}</td><td>${fmtDateTime(s.corrected_at||s.branch_signed_at)}</td><td>${s.correction_signer_name||s.signer_name||'—'}</td><td>${(s.correction_signature||s.branch_signature)?`<img src="${s.correction_signature||s.branch_signature}" style="max-width:150px;max-height:65px;border:1px solid #ddd">`:'—'}</td></tr>`).join('')}
       <tr><th>本線總計</th><th></th><th>${t.document}</th><th>${t.document_return}</th><th>${t.outbound}</th><th>${t.inbound}</th><th colspan="6"></th></tr></table></div>
       <div class="grid" style="grid-template-columns:1fr 1fr;margin-top:16px">
-        <div>${driverSignaturesHtml(x)}<h4>舊版司機路線簽名</h4>${r.driver_signature?`<img src="${r.driver_signature}" style="max-width:320px;max-height:100px;border:1px solid #ddd">`:'尚未簽名'}<div class="muted">${r.driver_signed_at||''}</div></div>
+        <div>${driverSignaturesHtml(x)}${r.driver_signature?`<h4>舊版司機路線簽名</h4><img src="${r.driver_signature}" style="max-width:320px;max-height:100px;border:1px solid #ddd"><div class="muted">${r.driver_signed_at||''}</div>`:''}</div>
         <div><h4>總館路線簽核</h4>${r.secretary_signature?`<img src="${r.secretary_signature}" style="max-width:320px;max-height:100px;border:1px solid #ddd">`:'尚未簽核'}<div class="muted">${r.secretary_signed_at||''}</div></div>
       </div></div>`;
   }catch(e){alert(e.message)}
@@ -734,7 +755,7 @@ function loadImg(src){
 }
 
 async function downloadRoutePng(id){try{const x=await api('/api/routes/'+id+'/signed-summary');const r=x.route,t=x.totals;const W=1650,rowH=118,headerH=250,signH=300,H=headerH+(x.stops.length+2)*rowH+signH;const c=document.createElement('canvas');c.width=W;c.height=H;const g=c.getContext('2d');g.fillStyle='#fff';g.fillRect(0,0,W,H);g.fillStyle='#172230';g.font='bold 42px system-ui,sans-serif';g.fillText(`${r.service_date}｜${r.code}線｜${r.driver_name||'—'}｜完整簽收明細`,55,70);g.font='25px system-ui,sans-serif';g.fillText('分館',60,170);g.fillText('公文',360,170);g.fillText('圖書－倉庫送出',490,170);g.fillText('圖書－分館送出',680,170);g.fillText('備註',870,170);g.fillText('簽收人',1080,170);g.fillText('分館簽名',1280,170);g.strokeStyle='#ccd3dc';g.beginPath();g.moveTo(50,195);g.lineTo(1600,195);g.stroke();let y=225;g.font='24px system-ui,sans-serif';for(const s of x.stops){g.fillStyle='#172230';g.fillText(s.branch_name,60,y+52);g.fillText(String(s.document_final??0),380,y+52);g.fillText(String(s.outbound_final??0),545,y+52);g.fillText(String(s.inbound_final??0),735,y+52);g.fillText((s.note_final||'—').slice(0,12),870,y+52);g.fillText(s.correction_signer_name||s.signer_name||'—',1080,y+52);const bs=await loadImg(s.correction_signature||s.branch_signature);if(bs){const maxW=260,maxH=82,scale=Math.min(maxW/bs.width,maxH/bs.height,1);const dw=bs.width*scale,dh=bs.height*scale;g.drawImage(bs,1280+(maxW-dw)/2,y+12+(maxH-dh)/2,dw,dh)}else{g.fillText('—',1390,y+52)}g.strokeStyle='#e1e5ea';g.beginPath();g.moveTo(50,y+105);g.lineTo(1600,y+105);g.stroke();y+=rowH}g.font='bold 27px system-ui,sans-serif';g.fillText('本線總計',60,y+52);g.fillText(String(t.document),380,y+52);g.fillText(String(t.outbound),545,y+52);g.fillText(String(t.inbound),735,y+52);y+=rowH+25;g.font='bold 28px system-ui,sans-serif';g.fillText('司機路線簽名',60,y);g.fillText('總館路線確認簽名',880,y);const [di,si]=await Promise.all([loadImg(r.driver_signature),loadImg(r.secretary_signature)]);if(di)g.drawImage(di,60,y+25,560,160);else{g.font='24px system-ui,sans-serif';g.fillText('尚未簽名',60,y+80)}if(si)g.drawImage(si,880,y+25,560,160);else{g.font='24px system-ui,sans-serif';g.fillText('尚未簽名',880,y+80)}g.font='20px system-ui,sans-serif';g.fillText(r.driver_signed_at||'',60,y+215);g.fillText(r.secretary_signed_at||'',880,y+215);const a=document.createElement('a');a.download=`${r.service_date}_${r.code}線_${r.driver_name||'司機'}_完整簽收明細.png`;a.href=c.toDataURL('image/png');a.click()}catch(e){alert('下載路線 PNG 失敗：'+e.message)}}
-async function secretaryFinalSign(){const c=document.getElementById('secSig');try{await api('/api/secretary/final-sign',{method:'POST',body:JSON.stringify({signature:c.toDataURL('image/png'),service_date:c.dataset.date,review_revision:Number(c.dataset?.revision)||null})});alert('路線總表最終簽名完成，正式日報已鎖定並可下載留存');await loadSignStatus()}catch(e){alert(e.message)}}
+async function secretaryFinalSign(){const c=document.getElementById('secSig');if(secretarySignBox.classList.contains('hidden')||!c.dataset.date||c.dataset.date!==(routeReportDate?.value||localToday())){alert('請重新查詢所選日期的簽核狀態。');return}if(!confirm('確認 '+c.dataset.date+' 全部路線並完成最終簽名、鎖定日報？'))return;try{await api('/api/secretary/final-sign',{method:'POST',body:JSON.stringify({signature:c.toDataURL('image/png'),service_date:c.dataset.date,review_revision:Number(c.dataset?.revision)||null})});alert('路線總表最終簽名完成，正式日報已鎖定並可下載留存');await loadSignStatus()}catch(e){alert(e.message)}}
 let monthlyRouteMobileData=null;
 function renderMonthlyRouteMobile(){
   const x=monthlyRouteMobileData,host=document.getElementById('monthlyRouteMobile'),picker=document.getElementById('monthlyRouteMobileSelect');
