@@ -39,6 +39,31 @@ class IndependentReceiptCases:
             self.assertEqual(c.execute('SELECT COUNT(*) n FROM deliveries WHERE branch_id=1 AND service_date=?',(day,)).fetchone()['n'],1)
             self.assertEqual(c.execute('SELECT COUNT(*) n FROM deliveries WHERE branch_id=2 AND service_date=?',(day,)).fetchone()['n'],0)
 
+    def test_driver_prefill_survives_rollover_and_stale_day_update_is_rejected(self):
+        evening='2026-12-15'
+        delivery_day='2026-12-16'
+        did,_,_=self.prepare_stop(delivery_day)
+        with self.connection() as c:
+            c.execute("UPDATE deliveries SET outbound_original=NULL,outbound_final=NULL,status='WAITING_DRIVER' WHERE id=?",(did,))
+        headers=self.auth('driver-1')
+        prefill=f'/api/driver/deliveries/{did}/tomorrow-prefill'
+        with patch.object(main,'today',return_value=evening):
+            self.ok(self.client.patch(prefill,headers=headers,json={'qty':3}))
+            rows=self.ok(self.client.get('/api/driver/tomorrow-prefill',headers=headers))['rows']
+            self.assertEqual(next(row for row in rows if row['id']==did)['outbound_final'],3)
+        with patch.object(main,'today',return_value=delivery_day):
+            with self.connection() as c:
+                main.rebuild_service_date(c,delivery_day)
+            self.assertEqual(self.client.patch(prefill,headers=headers,json={'qty':4}).status_code,409)
+            rows=self.ok(self.client.get('/api/driver/today',headers=headers))
+            row=next(row for row in rows if row['id']==did)
+            self.assertEqual(row['outbound_final'],3)
+            endpoint=f'/api/driver/deliveries/{did}/outbound'
+            self.ok(self.client.patch(endpoint,headers=headers,json={'qty':3,'row_version':row['row_version']}))
+            stale=self.client.patch(endpoint,headers=headers,json={'qty':4,'row_version':row['row_version']})
+            self.assertEqual(stale.status_code,409)
+            self.assertEqual(self.row(did)['outbound_final'],3)
+
     def test_early_receipt_requires_actual_counts_and_driver_confirmation(self):
         did,rid,signer=self.prepare_stop()
         with self.connection() as c:
