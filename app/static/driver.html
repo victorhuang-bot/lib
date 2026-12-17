@@ -97,11 +97,15 @@ function showDriverLogin(message=''){
   driverLoginStatus.textContent=message;
 }
 
+let driverWrites=0,driverLoads=0,driverSyncInFlight=false;
 async function dapi(url,opt={}){
   const headers={...(opt.headers||{}),'Content-Type':'application/json'};
   if(token)headers.Authorization='Bearer '+token;
-  const r=await fetch(url,{...opt,headers,credentials:'same-origin'});
-  const j=await r.json();
+  const writing=(opt.method||'GET').toUpperCase()!=='GET';
+  if(writing)driverWrites++;
+  let r,j;
+  try{r=await fetch(url,{...opt,headers,credentials:'same-origin',cache:'no-store'});j=await r.json()}
+  finally{if(writing)driverWrites--;}
   if(!r.ok){
     if(r.status===401&&!url.endsWith('/unlock')){
       clearLegacyDriverSession();
@@ -215,6 +219,8 @@ async function showClaimPicker(){
  finally{claimPickerBusy=false}
 }
 async function load(){
+  driverLoads++;
+  try{
   let [x,hn,its,rs]=await Promise.all([
     dapi('/api/driver/today'),
     dapi('/api/driver/handoff-notices'),
@@ -232,7 +238,35 @@ async function load(){
   renderRouteSwitcher(available);
   renderSelectedRoute();
   await loadRouteSigns();
+  }finally{driverLoads--;}
 }
+
+// Poll only when the driver is not editing counts, signing a route or
+// preparing tomorrow. Never replace unsaved input or a hand-written signature.
+function driverCanAutoSync(){
+  if(document.hidden||!unlock.classList.contains('hidden')||driverWrites||driverLoads||
+      document.body.dataset.driverView==='tomorrow'||document.getElementById('claimPicker'))return false;
+  if(document.activeElement?.matches('input,textarea,canvas,select'))return false;
+  if(routeSigns.querySelector('canvas[data-dirty="1"]'))return false;
+  return todayDeliveries.every(row=>['o','i'].every(prefix=>{
+    const field=document.getElementById(prefix+row.id);
+    const original=prefix==='o'?row.outbound_final:row.inbound_final;
+    return !field||field.value===String(original??'');
+  }));
+}
+async function syncDriverReceipts(){
+  if(driverSyncInFlight||!driverCanAutoSync())return;
+  driverSyncInFlight=true;
+  try{
+    const previous=todayDeliveries;
+    const rows=await dapi('/api/driver/today');
+    const fingerprint=items=>items.map(row=>[row.id,row.row_version,row.status]).sort((a,b)=>a[0]-b[0]).map(row=>JSON.stringify(row)).join('|');
+    if(previous===todayDeliveries&&driverCanAutoSync()&&fingerprint(rows)!==fingerprint(previous))await load();
+  }catch(_){/* keep existing data; manual update remains available */}
+  finally{driverSyncInFlight=false;}
+}
+setInterval(syncDriverReceipts,15000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)void syncDriverReceipts()});
 
 
 function driverDateLabel(value){
@@ -389,7 +423,18 @@ function review(d){
   }
   return `<hr>${driverCountRows(d)}<span hidden data-inbound="${d.id}" data-value="${d.inbound_final??''}"></span><p>備註：${escapeText(d.note_final||'無')}</p><p>簽收人：${d.correction_signer_name||d.signer_name}</p>${d.correction_reason?`<div class="notice">最近更正原因：${d.correction_reason}</div>`:''}<button class="btn big" onclick="confirmStop(${d.id})">確認無誤・完成本站</button><button class="btn warn big" style="margin-top:8px" onclick="corr(${d.id})">資料有誤・請分館更正</button>`}
 async function setOut(id){try{let el=document.querySelector('#o'+id);if(el.value==='')throw new Error('請輸入送出數量');await dapi('/api/driver/deliveries/'+id+'/outbound',{method:'PATCH',body:JSON.stringify({qty:+el.value})});load()}catch(e){alert(e.message)}}
-async function confirmStop(id,proposalId){try{await dapi('/api/driver/deliveries/'+id+'/confirm',{method:'POST',...(proposalId?{body:JSON.stringify({document_correction_id:proposalId})}:{})});load()}catch(e){alert(e.message)}}
+async function confirmStop(id,proposalId){
+  const row=todayDeliveries.find(d=>d.id===id);
+  if(!row)return;
+  const quantity_review=Object.fromEntries(Object.keys(deliveryQuantityFields).map(key=>[
+    key,row.document_correction&&Object.hasOwn(row.document_correction,key)?row.document_correction[key]:row[key+'_final']??null]));
+  try{
+    await dapi('/api/driver/deliveries/'+id+'/confirm',{method:'POST',body:JSON.stringify({
+      row_version:row.row_version,quantity_review,...(proposalId?{document_correction_id:proposalId}:{})
+    })});
+    await load();
+  }catch(e){alert(e.message);await load().catch(()=>{});}
+}
 async function corr(id){let current=document.querySelector('[data-inbound="'+id+'"]')?.dataset.value||'';let note=prompt('請輸入需要分館重新確認的原因（目前圖書－分館送出：'+(current||'—')+'）','請重新確認圖書－分館送出數量');if(note===null)return;try{await dapi('/api/driver/deliveries/'+id+'/request-correction',{method:'POST',body:JSON.stringify({note})});load()}catch(e){alert(e.message)}}
 async function deferBranchSign(id){if(!confirm('確認本站今日運送已完成，分館改為之後補填數量與簽名？\n分館修改已填數量時，司機須再次確認。'))return;try{await dapi('/api/driver/deliveries/'+id+'/defer-branch-sign',{method:'POST'});await load()}catch(e){alert(e.message)}}
 
@@ -434,7 +479,7 @@ function routeSummaryCard(sm,signed,canSign,progress){
   const late=sm.stops.filter(x=>x.status==='LATE_BRANCH_PENDING').length;
   const rows=sm.stops.map(x=>{
     const defer=x.status==='LATE_BRANCH_PENDING';
-    const correction=x.status==='CORRECTION_REQUESTED'||x.status==='WAITING_DRIVER_REVIEW';
+    const correction=['CORRECTION_REQUESTED','WAITING_DRIVER_REVIEW','WAITING_DRIVER_CONFIRM','WAITING_DRIVER_RECONFIRM'].includes(x.status);
     const note=defer?'待分館補簽':correction?'待司機覆核':'';
     return `<tr><td>${x.branch_name}${note?'<br><span class="muted">'+note+'</span>':''}<br><span class="muted">${itemText(x.id)}</span></td><td>${driverQuantity(x.document_final,'待總館')}</td><td>${driverQuantity(x.document_return_final)}</td><td>${driverQuantity(x.outbound_final)}</td><td>${driverQuantity(x.inbound_final)}</td></tr>`;
   }).join('');

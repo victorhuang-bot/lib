@@ -37,7 +37,7 @@ async function assertItemCards(root, editableKeys=[], comparison=false, compact=
 }
 
 mkdirSync('browser-artifacts',{recursive:true});
-const browser = await chromium.launch();
+const browser = await chromium.launch(process.env.MM_BROWSER_EXECUTABLE?{executablePath:process.env.MM_BROWSER_EXECUTABLE}:{});
 try {
   for (const profile of ['Desktop Chrome', 'iPhone 13']) {
     const page = await browser.newPage(devices[profile]);
@@ -50,7 +50,7 @@ try {
       id: 1, row_version: 2, service_date: '2026-12-07', branch_name: '匿名分館', route_code: '4',
       quantity_sources: {document: '總館預填', outbound: '司機填寫', inbound: '司機先行記錄'},
       quantity_history: {document: {min: 0, max: 5}, inbound: {min: 0, max: 7}},
-      status: 'WAITING_DRIVER', document_final: 15, document_return_final: null,
+      status: 'WAITING_DRIVER', can_sign:true, requires_actual_receipt:true, today:'2026-12-07', document_final: 15, document_return_final: null,
       outbound_final: 33, inbound_final: 44
     };
     const submissions = [];
@@ -127,7 +127,10 @@ try {
       };
       if (endpoint === 'sign' || endpoint === 'correct-document') {
         submissions.push(route.request().postDataJSON());
-        Object.assign(delivery, {status: 'STOP_COMPLETED', branch_signed_at: '2026-12-02T10:00',
+        const submitted=submissions.at(-1);
+        Object.assign(delivery, {status: 'STOP_COMPLETED', branch_signed_at: '2026-12-02T10:00',can_sign:false,
+          branch_signature:submitted.signature,signer_name:submitted.signer,receipt_at:submitted.receipt_at,
+          initial_receipt_quantities:submitted.quantity_review,signed_quantities:submitted.quantity_review,
           can_correct_document: endpoint === 'sign', document_return_final: 0});
         return route.fulfill({json: {ok: true}});
       }
@@ -137,13 +140,16 @@ try {
     await page.goto('https://fixture.invalid/branch');
     await page.locator('#pin').fill('1234');
     await page.locator('#verify button').click();
-    await page.getByText('已通過分館驗證，等待司機開放本站簽收。').waitFor();
-    assert.equal(await page.locator('#branchSignBtn').count(), 0);
+    await page.getByText('不必等待司機開啟系統。',{exact:false}).waitFor();
+    await page.locator('#actualReceived').waitFor();
+    assert.equal(await page.locator('#out').getAttribute('readonly'),null);
+    assert.equal(await page.locator('#branchSignBtn').isVisible(),false);
     assert.equal(await page.getByText('分館簽名已送出').count(), 0);
     assert.equal(submissions.length, 0);
     delivery.status = 'WAITING_BRANCH';
+    delivery.requires_actual_receipt=false;
     delivery.row_version++;
-    await page.getByRole('button', {name:'更新配送狀態'}).click();
+    await page.evaluate(()=>load());
     await page.locator('#out[readonly]').waitFor();
     await assertItemCards(page.locator('#work .delivery-quantities'),['document','document_return','inbound']);
     const geometry=await page.locator('#work .delivery-quantities .quantity-card').evaluateAll(rows=>rows.map(row=>row.getBoundingClientRect().top));
@@ -203,7 +209,7 @@ try {
     await sign();
     await page.locator('#branchSignBtn').click();
     const edit = page.locator('.history-desktop:visible button, .history-mobile:visible button')
-      .filter({hasText: '更正配送數量'});
+      .filter({hasText: '更正公文／圖書箱數'});
     await edit.click();
     assert.equal(submissions[0].document_return, 0);
     assert.equal('inbound' in submissions[0], false);
@@ -234,7 +240,7 @@ try {
     }
     await confirmCorrection.click();
     await confirmCorrection.waitFor({state: 'detached'});
-    assert.deepEqual(driverConfirmations, [{document_correction_id: 41}]);
+    assert.deepEqual(driverConfirmations, [{document_correction_id:41,row_version:2,quantity_review:{document:16,document_return:1,outbound:34,inbound:45}}]);
     driverEditing=true;
     await page.goto('https://fixture.invalid/driver');
     await page.locator('#o1').waitFor();
@@ -257,7 +263,7 @@ try {
     // under their original keys. Distinct values make a direction or item swap visible.
     const todayQuantities={document:2,document_return:7,outbound:23,inbound:31};
     Object.assign(delivery,{
-      status:'WAITING_BRANCH',service_date:'2026-12-08',row_version:12,
+      status:'WAITING_BRANCH',can_sign:true,requires_actual_receipt:false,today:'2026-12-08',service_date:'2026-12-08',row_version:12,
       document_final:2,document_return_final:null,outbound_final:23,inbound_final:null,
       branch_signed_at:null,can_correct_document:false
     });

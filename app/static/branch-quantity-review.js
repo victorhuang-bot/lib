@@ -5,7 +5,7 @@ function branchQuantityMarkup(correction=false, late=false) {
     const id=fields.find(([field])=>field===key)[1];
     const current=data[key+'_final'];
     const source=draft?.[key]!=null?'總館建議更正':data.quantity_sources?.[key]??(current!=null?'既有配送紀錄':'');
-    return quantityFieldMarkup(key,id,correction?draft?.[key]:current,current,source,!correction&&!late&&key==='outbound');
+    return quantityFieldMarkup(key,id,correction?draft?.[key]:current,current,source,!correction&&!late&&key==='outbound'&&current!=null);
   },group=>`<label class="quantity-check"><input type="checkbox" data-quantity-check="${group.id}"> 已核對${group.title}的數量</label>`,true)}
   <p class="muted">留白沿用目前紀錄。沒有數量請填 0。</p>
   <button id="showQuantityReview" class="btn" type="button" disabled>查看四項數量對照</button>
@@ -81,6 +81,9 @@ function initBranchQuantityReview(fields, correction=false) {
     if(!correction&&(entered.document??current('document'))==null){
       alert('請填寫公文－總館送出實收數量（無公文請填 0）');
       return;
+    }
+    if(!correction&&data.requires_actual_receipt&&fields.some(([key])=>(entered[key]??current(key))==null)){
+      alert('請核實四項收送數量，沒有請填 0');return;
     }
     const warnings=[];
     displayed={};
