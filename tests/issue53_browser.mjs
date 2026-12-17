@@ -258,7 +258,7 @@ try {
       page.waitForResponse(response=>response.url().endsWith('/api/driver/today')),
       page.getByRole('button',{name:'儲存送出數量'}).click()
     ]);
-    assert.deepEqual(driverEdits,[{endpoint:'deliveries/1/outbound',qty:0}]);
+    assert.deepEqual(driverEdits,[{endpoint:'deliveries/1/outbound',qty:0,row_version:2}]);
     await page.goto('https://fixture.invalid/office-fixture');
     await page.getByText('來源：管理者暫存，請核對。',{exact:false}).first().waitFor();
     await assertItemCards(page.locator('#officeDriverFields .delivery-quantities'),Object.keys(itemCards));
