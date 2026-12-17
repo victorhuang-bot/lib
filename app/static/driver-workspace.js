@@ -20,6 +20,9 @@ driverWorkNav.addEventListener('click',async event=>{
   const button=event.target.closest('button[data-driver-view]');
   if(!button)return;
   const view=button.dataset.driverView;
+  // A second click or leaving this view must not silently discard unsubmitted rows.
+  if(document.body.dataset.driverView==='tomorrow'&&hasUnsavedTomorrowQty()&&
+      !confirm('明日清單有尚未儲存的箱數。確定離開或重新載入？'))return;
   document.body.dataset.driverView=view;
   for(const entry of driverWorkNav.querySelectorAll('button')){
     entry.setAttribute('aria-pressed',String(entry===button));
