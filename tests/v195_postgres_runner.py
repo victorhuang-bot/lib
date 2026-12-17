@@ -30,6 +30,7 @@ import test_v195_manual_postponement as cases
 from test_branch_document_correction import DocumentCorrectionCases
 from test_emergency_dispatch import EmergencyDispatchCases
 from test_disabled_receipts import DisabledReceiptCases
+from test_office_quantity_draft import OfficeQuantityDraftCases
 from test_office_driver_info import OfficeDriverInfoCases
 from test_driver_login import DriverLoginCases
 from test_branch_independent_receipt import IndependentReceiptCases
@@ -115,7 +116,7 @@ class PostgreSQLEmergencyDispatchTests(EmergencyDispatchCases, PostgreSQLDocumen
     pass
 
 
-class PostgreSQLDisabledReceiptTests(DisabledReceiptCases, PostgreSQLEmergencyDispatchTests):
+class PostgreSQLDisabledReceiptTests(OfficeQuantityDraftCases, DisabledReceiptCases, PostgreSQLEmergencyDispatchTests):
     pass
 
 
