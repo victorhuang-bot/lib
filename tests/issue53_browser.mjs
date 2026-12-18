@@ -55,6 +55,7 @@ try {
     };
     const submissions = [];
     const driverConfirmations = [];
+    const historyQueries = [];
     const officeSubmissions = [];
     const driverEdits = [];
     let driverEditing=false, versionConflictOnce=false, loseSignResponseOnce=false;
@@ -101,6 +102,16 @@ try {
       }
       if (path.startsWith('/api/driver/')) {
         const endpoint = path.slice('/api/driver/'.length);
+        if(endpoint==='history'){
+          const params=new URL(route.request().url()).searchParams;
+          const month=params.get('month')||'2026-12';
+          const branch=params.get('branch')||'';
+          const page=Number(params.get('page')||1);
+          historyQueries.push({month,branch,page});
+          return route.fulfill({json:{month,months:Array.from({length:12},(_,i)=>`2026-${String(12-i).padStart(2,'0')}`),
+            page,pages:2,total:21,rows:[{...driverStop,id:99,service_date:month+'-01',branch_name:'歷史測試館',
+              status:'STOP_COMPLETED',document_correction:null,outbound_final:page===1?0:34,inbound_final:null}]}});
+        }
         if (endpoint === 'deliveries/1/confirm') {
           driverConfirmations.push(route.request().postDataJSON());
           return route.fulfill({json: {ok: true}});
@@ -245,6 +256,12 @@ try {
     await page.goto('https://fixture.invalid/driver');
     const confirmCorrection = page.getByRole('button', {name: '確認更正・完成本站'});
     await confirmCorrection.waitFor();
+    const pendingSummary=page.locator('details[data-completed-stop="1"] summary');
+    for(const selector of ['.driver-stop-date','.driver-stop-status','.driver-stop-expand']){
+      assert.ok(await pendingSummary.locator(selector).evaluate(el=>parseFloat(getComputedStyle(el).fontSize)>=20));
+    }
+    assert.equal(await pendingSummary.locator('.driver-stop-status').textContent(),'數量更正待確認');
+    assert.ok(await pendingSummary.locator('.driver-stop-status').evaluate(el=>parseFloat(getComputedStyle(el).fontWeight)>=700));
     await assertItemCards(page.locator('#list .delivery-quantities'));
     await page.locator('#list .delivery-quantities').screenshot({path:`browser-artifacts/issue61-${size}-driver-review.png`});
     for (const [before, after] of [[15, 16], [0, 1], [33, 34], [44, 45]]) {
@@ -262,6 +279,36 @@ try {
     await completedStop.getByText('45 箱',{exact:true}).waitFor();
     assert.equal(await completedStop.getByText('33 箱 → 34 箱',{exact:true}).count(),0);
     assert.equal(await completedStop.locator('input').count(),0);
+    assert.equal(await completedStop.locator('.driver-stop-status').textContent(),'已完成');
+    // The history view is independent of today's task list and has no write actions.
+    await page.getByRole('button',{name:'歷史紀錄（12 個月）'}).click();
+    await page.locator('#driverHistoryMonth').waitFor();
+    assert.equal(await page.locator('#list').isVisible(),false);
+    assert.equal(await page.locator('#driverHistoryMonth option').count(),12);
+    await page.locator('#driverHistoryMonth').selectOption('2026-01');
+    await page.locator('#driverHistoryBranch').fill('歷史測試');
+    await page.getByRole('button',{name:'查詢紀錄'}).click();
+    const historic=page.locator('details[data-history-stop="99"]');
+    await historic.locator('summary').waitFor();
+    assert.deepEqual(historyQueries.at(-1),{month:'2026-01',branch:'歷史測試',page:1});
+    await historic.locator('summary').click();
+    await historic.getByText('0 箱',{exact:true}).waitFor();
+    await historic.getByText('未填寫',{exact:true}).waitFor();
+    assert.equal(await historic.locator('button,input').count(),0);
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+    if(profile==='iPhone 13'){
+      await page.setViewportSize({width:320,height:740});
+      await page.evaluate(()=>document.documentElement.style.fontSize='150%');
+      assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+      await page.evaluate(()=>document.documentElement.style.fontSize='');
+      await page.setViewportSize(devices[profile].viewport);
+    }
+    await page.getByRole('button',{name:'下一頁'}).click();
+    await historic.locator('summary').waitFor();
+    assert.deepEqual(historyQueries.at(-1),{month:'2026-01',branch:'歷史測試',page:2});
+    await page.getByRole('button',{name:'今日配送',exact:false}).click();
+    assert.equal(await page.locator('#driverHistory').isVisible(),false);
+    assert.equal(await page.locator('#list').isVisible(),true);
     driverEditing=true;
     await page.goto('https://fixture.invalid/driver');
     await page.locator('#o1').waitFor();
