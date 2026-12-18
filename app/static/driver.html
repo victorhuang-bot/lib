@@ -391,13 +391,26 @@ function matchesDriverTasks(row,code){
 
 function renderSelectedRoute(){
   const visible=todayDeliveries.filter(d=>matchesDriverTasks(d,d.route_code));
+  const openCompleted=new Set([...list.querySelectorAll('details[data-completed-stop][open]')].map(el=>el.dataset.completedStop));
+  const completedStop=d=>d.status==='STOP_COMPLETED'||d.status==='WAITING_DRIVER_RECONFIRM';
+  const renderCompleted=d=>{
+    const pending=d.status==='WAITING_DRIVER_RECONFIRM';
+    return `<details class="card driver-completed-stop" data-completed-stop="${d.id}" ${pending||openCompleted.has(String(d.id))?'open':''}>
+      <summary><span>${routeIdentity(d.route_code)} ${escapeText(d.branch_name)}<small>${escapeText(d.service_date)} · ${pending?'數量更正待確認':'已完成'}</small></span><span class="muted">查看箱數</span></summary>
+      ${pending?review(d):`<div class="ok">本站完成 ${fmtDateTime(d.driver_confirmed_at)}</div>${driverCountRows(d)}
+      <p>簽收人：${escapeText(d.correction_signer_name||d.signer_name||'—')}</p>${d.corrected_at?'<p class="muted">已更正並確認，顯示最新箱數。</p>':''}`}
+    </details>`;
+  };
   const renderStops=rows=>
     rows.map(d=>`<div class="card"><h3 class="route-task-title">${routeIdentity(d.route_code)} ${escapeText(d.branch_name)}</h3>${d.service_date?'<p class="muted">'+escapeText(d.service_date)+'</p>':''}<div class="status">${statusText(d.status)}</div>${outboundEditor(d)}${d.status==='WAITING_DRIVER_CONFIRM'||d.status==='WAITING_DRIVER_RECONFIRM'?review(d):''}${d.status==='WAITING_BRANCH'?`<div class="notice" style="margin-top:10px">倉庫送出數量已完成，等待分館簽收。</div><button class="btn alt big" style="margin-top:8px" onclick="deferBranchSign(${d.id})">本站運送完成・分館稍後補簽</button>`:''}${d.status==='LATE_BRANCH_PENDING'?lateInboundEditor(d):''}${d.status==='WAITING_BRANCH_CORRECTION'?`<div class="notice" style="margin-top:10px">已請分館更正，等待分館重新簽名。</div>`:''}${d.status==='STOP_COMPLETED'?`<div class="ok">本站完成 ${fmtDateTime(d.driver_confirmed_at)}</div>`:''}</div>`).join('');
   const groups=[['home','本線任務',false],['support','跨線支援',true]];
   list.innerHTML=groups.filter(([key])=>taskFilter==='all'||taskFilter===key).map(([,label,support])=>{
     const rows=visible.filter(d=>Boolean(d.is_support)===support);
+    const active=rows.filter(d=>!completedStop(d));
+    const completed=rows.filter(completedStop).sort((a,b)=>Number(b.status==='WAITING_DRIVER_RECONFIRM')-Number(a.status==='WAITING_DRIVER_RECONFIRM')||String(b.service_date).localeCompare(String(a.service_date)));
     return `<section class="route-task-group" aria-label="${label}"><h2>${label}</h2>
-      ${rows.length?renderStops(rows):'<p class="muted">目前沒有符合條件的站點。</p>'}</section>`;
+      ${active.length?renderStops(active):'<p class="muted">目前沒有待處理的站點。</p>'}
+      ${completed.length?`<h3>已完成／待重新確認</h3>${completed.map(renderCompleted).join('')}`:''}</section>`;
   }).join('');
   bindQuantityZeros(list);
 }
