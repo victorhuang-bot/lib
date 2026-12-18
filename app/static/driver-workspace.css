@@ -36,3 +36,32 @@ body[data-driver-view="tomorrow"] :is(#routeSwitcher,#list,#routeSigns) { displa
 .driver-completed-stop[open] summary { margin-bottom: .75rem; }
 .driver-completed-stop summary > .muted::before { content: '▸ '; }
 .driver-completed-stop[open] summary > .muted::before { content: '▾ '; }
+
+/* Large, separate date and status lines for narrow driver phones. */
+.driver-completed-stop summary {
+  display: grid;
+  grid-template-columns: minmax(0,1fr);
+  gap: .5rem;
+  align-items: start;
+  list-style: none;
+}
+.driver-completed-stop summary::-webkit-details-marker { display:none; }
+.driver-stop-heading { font-size: 1.5rem; line-height: 1.4; overflow-wrap: anywhere; }
+.driver-stop-date { display:block; font-size:1.375rem; font-weight:800; line-height:1.4; color:inherit; }
+.driver-stop-status { display:block; font-size:1.5rem; font-weight:800; line-height:1.4; overflow-wrap:anywhere; }
+.driver-stop-status[data-status] { padding:.5rem .65rem; border-radius:8px; }
+.driver-stop-status[data-status="pending"] { background:#fff1c2; color:#713b00; border:2px solid #b45309; }
+.driver-stop-status[data-status="done"] { background:#e0f5e6; color:#14532d; border:2px solid #16753a; }
+.driver-stop-status[data-status="other"] { background:#e7eef8; color:#193854; }
+.driver-stop-toggle { font-size:1.25rem; font-weight:800; color:inherit; justify-self:end; }
+.driver-stop-toggle::before { content:'▸ '; }
+.driver-completed-stop[open] .driver-stop-toggle::before { content:'▾ '; }
+.driver-correction-notice { font-size:1.25rem; line-height:1.5; overflow-wrap:anywhere; }
+.driver-completed-stop .ok { font-size:1.25rem; font-weight:700; overflow-wrap:anywhere; }
+#driverWorkNav button[data-driver-view="history"] { background:#475467; color:white; }
+body:not([data-driver-view="history"]) #driverHistory,
+body[data-driver-view="history"] :is(#routeSwitcher,#list,#routeSigns,#tomorrowPrefill) { display:none; }
+#driverHistory label { display:block; font-size:1.25rem; font-weight:800; margin-bottom:.5rem; }
+#driverHistory select { width:100%; min-height:52px; font-size:1.25rem; }
+#driverHistory .history-refresh { margin:.75rem 0; }
+#driverHistory [role="status"] { font-size:1.125rem; }

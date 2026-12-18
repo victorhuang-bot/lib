@@ -100,3 +100,6 @@ try{
   }
 }finally{await browser.close()}
 
+
+// Driver history and large status/date regression.
+await import("./driver_history_browser.mjs");

@@ -1,4 +1,4 @@
-<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" type="image/png" href="/static/moving-match-favicon.png"><title>司機工作頁</title><link rel="stylesheet" href="/static/style.css"><link rel="stylesheet" href="/static/route-identity.css"><link rel="stylesheet" href="/static/delivery-quantities.css"><link rel="stylesheet" href="/static/driver-workspace.css"><style>
+<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" type="image/png" href="/static/moving-match-favicon.png"><title>司機工作頁</title><link rel="stylesheet" href="/static/style.css"><link rel="stylesheet" href="/static/route-identity.css"><link rel="stylesheet" href="/static/delivery-quantities.css"><link rel="stylesheet" href="/static/driver-workspace.css?v=history1"><style>
 .driver-mobile-summary{display:none}
 @media(max-width:700px){
 .driver-desktop-summary{display:none}
@@ -51,7 +51,7 @@
 </div>
 <button id="driverLogout" class="btn alt hidden" type="button">登出</button>
 <div id="routeSwitcher" class="hidden" style="margin:12px 0"></div>
-<div id="list" class="hidden"></div><div id="tomorrowPrefill" class="hidden"></div><div id="routeSigns" class="hidden"></div><div id="msg"></div></div></main><script src="/static/common.js"></script><script src="/static/route-identity.js"></script><script src="/static/delivery-quantities.js"></script><script src="/static/driver-workspace.js" defer></script><script>
+<div id="list" class="hidden"></div><div id="tomorrowPrefill" class="hidden"></div><div id="routeSigns" class="hidden"></div><section id="driverHistory" class="hidden" aria-label="歷史配送紀錄"></section><div id="msg"></div></div></main><script src="/static/common.js"></script><script src="/static/route-identity.js"></script><script src="/static/delivery-quantities.js"></script><script src="/static/driver-workspace.js?v=history1" defer></script><script>
 function fmtDateTime(v){
   if(v===null||v===undefined||v==='') return '—';
   const s=String(v).trim();
@@ -88,7 +88,7 @@ function showDriverLogin(message=''){
   document.getElementById('driverTitle').textContent='司機登入';
   unlock.classList.remove('hidden');
   driverLogout.classList.add('hidden');
-  for(const id of ['routeSwitcher','list','tomorrowPrefill','routeSigns']){
+  for(const id of ['routeSwitcher','list','tomorrowPrefill','routeSigns','driverHistory']){
     const el=document.getElementById(id);
     el.classList.add('hidden');
     el.replaceChildren();
@@ -245,7 +245,7 @@ async function load(){
 // preparing tomorrow. Never replace unsaved input or a hand-written signature.
 function driverCanAutoSync(){
   if(document.hidden||!unlock.classList.contains('hidden')||driverWrites||driverLoads||
-      document.body.dataset.driverView==='tomorrow'||document.getElementById('claimPicker'))return false;
+      ['tomorrow','history'].includes(document.body.dataset.driverView)||document.getElementById('claimPicker'))return false;
   if(document.activeElement?.matches('input,textarea,canvas,select'))return false;
   if(routeSigns.querySelector('canvas[data-dirty="1"]'))return false;
   return todayDeliveries.every(row=>['o','i'].every(prefix=>{
@@ -389,6 +389,19 @@ function matchesDriverTasks(row,code){
     && (taskFilter==='all'||Boolean(row.is_support)===(taskFilter==='support'));
 }
 
+function driverStatusLabel(d){
+  return d.document_correction||d.status==='WAITING_DRIVER_RECONFIRM'?'數量更正待確認':
+    d.status==='STOP_COMPLETED'?'已完成':d.status==='ADMIN_CLOSED'?'管理結案':statusText(d.status);
+}
+function driverStopSummary(d){
+  const pending=d.document_correction||d.status==='WAITING_DRIVER_RECONFIRM';
+  const style=pending?'pending':d.status==='STOP_COMPLETED'?'done':'other';
+  return `<summary><span class="driver-stop-heading">${routeIdentity(d.route_code)} ${escapeText(d.branch_name)}</span>
+    <span class="driver-stop-date">${escapeText(d.service_date)}</span>
+    <span class="driver-stop-status" data-status="${style}">${escapeText(driverStatusLabel(d))}</span>
+    <span class="driver-stop-toggle">查看箱數</span></summary>`;
+}
+
 function renderSelectedRoute(){
   const visible=todayDeliveries.filter(d=>matchesDriverTasks(d,d.route_code));
   const openCompleted=new Set([...list.querySelectorAll('details[data-completed-stop][open]')].map(el=>el.dataset.completedStop));
@@ -396,13 +409,13 @@ function renderSelectedRoute(){
   const renderCompleted=d=>{
     const pending=d.status==='WAITING_DRIVER_RECONFIRM';
     return `<details class="card driver-completed-stop" data-completed-stop="${d.id}" ${pending||openCompleted.has(String(d.id))?'open':''}>
-      <summary><span>${routeIdentity(d.route_code)} ${escapeText(d.branch_name)}<small>${escapeText(d.service_date)} · ${pending?'數量更正待確認':'已完成'}</small></span><span class="muted">查看箱數</span></summary>
+      ${driverStopSummary(d)}
       ${pending?review(d):`<div class="ok">本站完成 ${fmtDateTime(d.driver_confirmed_at)}</div>${driverCountRows(d)}
       <p>簽收人：${escapeText(d.correction_signer_name||d.signer_name||'—')}</p>${d.corrected_at?'<p class="muted">已更正並確認，顯示最新箱數。</p>':''}`}
     </details>`;
   };
   const renderStops=rows=>
-    rows.map(d=>`<div class="card"><h3 class="route-task-title">${routeIdentity(d.route_code)} ${escapeText(d.branch_name)}</h3>${d.service_date?'<p class="muted">'+escapeText(d.service_date)+'</p>':''}<div class="status">${statusText(d.status)}</div>${outboundEditor(d)}${d.status==='WAITING_DRIVER_CONFIRM'||d.status==='WAITING_DRIVER_RECONFIRM'?review(d):''}${d.status==='WAITING_BRANCH'?`<div class="notice" style="margin-top:10px">倉庫送出數量已完成，等待分館簽收。</div><button class="btn alt big" style="margin-top:8px" onclick="deferBranchSign(${d.id})">本站運送完成・分館稍後補簽</button>`:''}${d.status==='LATE_BRANCH_PENDING'?lateInboundEditor(d):''}${d.status==='WAITING_BRANCH_CORRECTION'?`<div class="notice" style="margin-top:10px">已請分館更正，等待分館重新簽名。</div>`:''}${d.status==='STOP_COMPLETED'?`<div class="ok">本站完成 ${fmtDateTime(d.driver_confirmed_at)}</div>`:''}</div>`).join('');
+    rows.map(d=>`<div class="card"><h3 class="route-task-title">${routeIdentity(d.route_code)} ${escapeText(d.branch_name)}</h3>${d.service_date?'<p class="driver-stop-date">'+escapeText(d.service_date)+'</p>':''}<div class="status driver-stop-status">${escapeText(driverStatusLabel(d))}</div>${outboundEditor(d)}${d.status==='WAITING_DRIVER_CONFIRM'||d.status==='WAITING_DRIVER_RECONFIRM'?review(d):''}${d.status==='WAITING_BRANCH'?`<div class="notice" style="margin-top:10px">倉庫送出數量已完成，等待分館簽收。</div><button class="btn alt big" style="margin-top:8px" onclick="deferBranchSign(${d.id})">本站運送完成・分館稍後補簽</button>`:''}${d.status==='LATE_BRANCH_PENDING'?lateInboundEditor(d):''}${d.status==='WAITING_BRANCH_CORRECTION'?`<div class="notice" style="margin-top:10px">已請分館更正，等待分館重新簽名。</div>`:''}${d.status==='STOP_COMPLETED'?`<div class="ok">本站完成 ${fmtDateTime(d.driver_confirmed_at)}</div>`:''}</div>`).join('');
   const groups=[['home','本線任務',false],['support','跨線支援',true]];
   list.innerHTML=groups.filter(([key])=>taskFilter==='all'||taskFilter===key).map(([,label,support])=>{
     const rows=visible.filter(d=>Boolean(d.is_support)===support);
@@ -453,7 +466,7 @@ function review(d){
   const proposal=d.document_correction;
   if(proposal){
     return `<hr>
-      <div class="notice"><b>數量更正待確認</b><br>配送日期：${escapeText(d.service_date)}
+      <div class="notice driver-correction-notice"><b>數量更正待確認</b><br>配送日期：${escapeText(d.service_date)}
       <br>更正人：${escapeText(proposal.signer)}<br>原因：${escapeText(proposal.reason)}</div>
       ${driverCountRows(d,null,proposal)}
       <button class="btn big" onclick="confirmStop(${d.id},${proposal.id})">確認更正・完成本站</button>`;

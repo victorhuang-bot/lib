@@ -2,7 +2,8 @@ const driverWorkNav=document.createElement('nav');
 driverWorkNav.id='driverWorkNav';
 driverWorkNav.setAttribute('aria-label','配送日期');
 driverWorkNav.innerHTML=`<button type="button" class="btn alt" aria-pressed="true" data-driver-view="today">今日配送 <span data-driver-date="today"></span></button>
-  <button type="button" class="btn alt" aria-pressed="false" data-driver-view="tomorrow">填寫明日數量 <span data-driver-date="tomorrow"></span></button>`;
+  <button type="button" class="btn alt" aria-pressed="false" data-driver-view="tomorrow">填寫明日數量 <span data-driver-date="tomorrow"></span></button>
+  <button type="button" class="btn alt" aria-pressed="false" data-driver-view="history">歷史配送紀錄</button>`;
 document.getElementById('routeSwitcher').before(driverWorkNav);
 let tomorrowLoading=false;
 function refreshDriverNavDates(){
@@ -27,6 +28,10 @@ driverWorkNav.addEventListener('click',async event=>{
   for(const entry of driverWorkNav.querySelectorAll('button')){
     entry.setAttribute('aria-pressed',String(entry===button));
   }
+  if(view==='history'){
+    await loadDriverHistory();
+    return;
+  }
   if(view==='today'||tomorrowLoading)return;
   const panel=document.getElementById('tomorrowPrefill');
   // Always refresh target date when opening prefill.
@@ -48,6 +53,11 @@ const driverUnlock=document.getElementById('unlock');
 new MutationObserver(()=>{
   if(driverUnlock.classList.contains('hidden'))return;
   document.body.dataset.driverView='today';
+  historyRequest++;
+  historyMonth=null;
+  const history=document.getElementById('driverHistory');
+  history.classList.add('hidden');
+  history.replaceChildren();
   for(const entry of driverWorkNav.querySelectorAll('button')){
     entry.setAttribute('aria-pressed',String(entry.dataset.driverView==='today'));
   }
@@ -55,3 +65,41 @@ new MutationObserver(()=>{
   panel.classList.add('hidden');
   panel.replaceChildren();
 }).observe(driverUnlock,{attributes:true,attributeFilter:['class']});
+
+
+let historyRequest=0,historyMonth=null;
+async function loadDriverHistory(month=historyMonth){
+  const panel=document.getElementById('driverHistory');
+  const request=++historyRequest;
+  const stillCurrent=()=>request===historyRequest&&driverUnlock.classList.contains('hidden')
+      &&document.body.dataset.driverView==='history';
+  panel.classList.remove('hidden');
+  panel.innerHTML='<p role="status">載入歷史配送紀錄…</p>';
+  try{
+    const data=await dapi('/api/driver/history'+(month?'?month='+encodeURIComponent(month):''));
+    if(!stillCurrent())return;
+    historyMonth=data.month;
+    panel.innerHTML=`<div class="card"><h2>歷史配送紀錄</h2>
+      <label for="driverHistoryMonth">選擇月份（最近 12 個月）</label>
+      <select id="driverHistoryMonth">${data.months.map(m=>`<option value="${escapeText(m)}" ${m===data.month?'selected':''}>${escapeText(m.slice(0,4))} 年 ${Number(m.slice(5))} 月</option>`).join('')}</select>
+      <button type="button" class="btn alt big history-refresh">更新紀錄</button>
+      <p role="status">共 ${data.total} 筆本人配送紀錄（含跨線支援）。</p>
+      <p>此處僅供查詢；需確認的更正請回「今日配送」。</p></div>
+      ${data.records.length?data.records.map(d=>`<details class="card driver-completed-stop driver-history-stop">
+        ${driverStopSummary(d)}
+        ${d.is_support?'<p>跨線支援</p>':''}
+        ${d.document_correction?`<div class="notice driver-correction-notice">更正待確認<br>更正人：${escapeText(d.document_correction.signer)}<br>原因：${escapeText(d.document_correction.reason)}</div>`:''}
+        ${driverCountRows(d,null,d.document_correction)}
+        <p>簽收人：${escapeText(d.correction_signer_name||d.signer_name||'—')}</p>
+        <p>分館簽收時間：${escapeText(fmtDateTime(d.branch_signed_at))}</p>
+        <p>司機確認時間：${escapeText(fmtDateTime(d.driver_confirmed_at))}</p>
+        ${d.note_final?`<p>備註：${escapeText(d.note_final)}</p>`:''}
+      </details>`).join(''):'<p>本月沒有配送紀錄。</p>'}`;
+    panel.querySelector('select').addEventListener('change',event=>loadDriverHistory(event.target.value));
+    panel.querySelector('.history-refresh').addEventListener('click',()=>loadDriverHistory());
+  }catch(e){
+    if(!stillCurrent())return;
+    panel.innerHTML='<div class="notice" role="status">無法載入歷史紀錄：'+escapeText(e.message)+'</div><button class="btn big" type="button">重新載入</button>';
+    panel.querySelector('button').addEventListener('click',()=>{historyMonth=null;loadDriverHistory()});
+  }
+}
