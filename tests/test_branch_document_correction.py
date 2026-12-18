@@ -418,13 +418,75 @@ class DocumentCorrectionCases:
         self.ok(self.post(path, payload | {'document_return': 0}))
         proposal = self.driver_proposal(did)
         self.assertEqual(proposal['outbound'], 32)
+        history_url='/api/driver/history?month='+day[:7]
+        history=self.ok(self.client.get(history_url,headers=self.auth('driver-1')))
+        pending=next(row for row in history['rows'] if row['id']==did)
+        self.assertEqual((pending['outbound_final'],pending['document_correction']['outbound']), (33,32))
+        self.assertNotIn('signature',pending['document_correction'])
         self.ok(self.confirm(did, proposal['id']))
         rows = self.ok(self.client.get('/api/driver/today', headers=self.auth('driver-1')))
         completed = next(row for row in rows if row['id']==did)
         self.assertEqual((completed['status'],completed['outbound_final'],completed['document_return_final']), ('STOP_COMPLETED',32,0))
         self.assertNotIn('document_correction', completed)
+        history=self.ok(self.client.get(history_url,headers=self.auth('driver-1')))
+        confirmed=next(row for row in history['rows'] if row['id']==did)
+        self.assertEqual((confirmed['outbound_final'],confirmed['document_return_final']), (32,0))
+        self.assertNotIn('document_correction',confirmed)
         other = self.ok(self.client.get('/api/driver/today', headers=self.auth('driver-2')))
         self.assertNotIn(did, [row['id'] for row in other])
+
+    def test_driver_history_month_window_pagination_and_assignment_scope(self):
+        earliest=date.fromisoformat(main.branch_history_earliest())
+        did, route, _=self.prepare_stop(earliest.isoformat())
+        with self.connection() as c:
+            c.execute("UPDATE branches SET name='歷史甲館' WHERE id=1")
+            c.execute("UPDATE branches SET name='支援乙館' WHERE id=2")
+            c.execute("UPDATE deliveries SET status='STOP_COMPLETED',outbound_final=0,inbound_final=NULL WHERE id=?",(did,))
+            def insert(day,bid=1,driver=1,status='STOP_COMPLETED'):
+                key=day.isoformat()
+                c.execute("INSERT INTO daily_routes(service_date,route_id,driver_id) VALUES(?,1,?) ON CONFLICT(service_date,route_id) DO NOTHING",(key,driver))
+                rid=c.execute('SELECT id FROM daily_routes WHERE service_date=? AND route_id=1',(key,)).fetchone()['id']
+                return c.execute("""INSERT INTO deliveries(service_date,daily_route_id,branch_id,status,document_final,outbound_final)
+                    VALUES(?,?,?,?,0,5)""",(key,rid,bid,status)).lastrowid
+            owned=[did]+[insert(earliest+timedelta(days=i)) for i in range(1,21)]
+            support=insert(earliest+timedelta(days=21),bid=2,driver=2)
+            c.execute('INSERT INTO delivery_driver_assignments(delivery_id,driver_id,assigned_at) VALUES(?,?,?)',
+                      (support,1,main.now()))
+            reassigned=insert(earliest+timedelta(days=22))
+            c.execute('INSERT INTO delivery_driver_assignments(delivery_id,driver_id,assigned_at) VALUES(?,?,?)',
+                      (reassigned,2,main.now()))
+            other=insert(earliest+timedelta(days=23),driver=2)
+            void=insert(earliest+timedelta(days=24),status='VOID')
+            insert(earliest-timedelta(days=1))
+            future=insert(date.fromisoformat(main.today())+timedelta(days=1))
+        path='/api/driver/history'
+        headers=self.auth('driver-1')
+        def fetch(**params):
+            return self.ok(self.client.get(path,params=params,headers=headers))
+        month=earliest.isoformat()[:7]
+        first=fetch(month=month)
+        second=fetch(month=month,page=2)
+        self.assertEqual((first['total'],first['pages'],len(first['rows']),len(second['rows'])),(22,2,20,2))
+        self.assertEqual(first['months'][-1],month)
+        self.assertEqual(len(first['months']),12)
+        rows=first['rows']+second['rows']
+        self.assertEqual({row['id'] for row in rows},set(owned+[support]))
+        self.assertEqual(rows[0]['id'],support)
+        self.assertEqual(rows[0]['is_support'],1)
+        original=next(row for row in rows if row['id']==did)
+        self.assertEqual((original['outbound_final'],original['inbound_final']),(0,None))
+        self.assertNotIn('branch_signature',original)
+        self.assertEqual(fetch(month=month,branch='支援乙館')['total'],1)
+        self.assertEqual(fetch(month=month,branch='%')['total'],0)
+        self.assertEqual(fetch(month=month,page=999)['page'],2)
+        self.assertNotIn(future,[row['id'] for row in fetch()['rows']])
+        response=self.client.get(path,params={'month':month},headers=self.auth('driver-2'))
+        self.assertEqual({row['id'] for row in self.ok(response)['rows']},{reassigned,other})
+        self.assertEqual(self.client.get(path).status_code,401)
+        for bad in ((earliest-timedelta(days=1)).isoformat()[:7],'2099-01','2026-13'):
+            self.assertEqual(self.client.get(path,params={'month':bad},headers=headers).status_code,400)
+        self.assertEqual(self.client.get(path,params={'page':0},headers=headers).status_code,400)
+        self.assertEqual(self.row(did)['status'],'STOP_COMPLETED')
 
     def test_four_quantity_corrections_preserve_effective_reports_and_history(self):
         did, _, person = self.prepare_stop()
