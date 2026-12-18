@@ -1947,6 +1947,55 @@ def driver_today(req:Request):
                 key:proposal[key] for key in ('id','reason','signer')
             } | {key:proposal[key] for key in DELIVERY_QUANTITY_FIELDS if key in proposal}
     c.close();return rows
+
+
+@app.get('/api/driver/history')
+def driver_history(req:Request, month:str|None=None, page:int=1, branch:str=''):
+    """Read-only, paginated delivery history for the authenticated responsible driver."""
+    session=driver_auth(req)
+    day=today()
+    current=date.fromisoformat(day)
+    serial=current.year*12+current.month-1
+    months=[f'{(serial-i)//12:04d}-{(serial-i)%12+1:02d}' for i in range(12)]
+    month=months[0] if month is None else month
+    if month not in months:
+        raise HTTPException(400,'僅可查詢本月及前 11 個月的配送紀錄')
+    if page<1 or len(branch)>100:
+        raise HTTPException(400,'查詢條件有誤')
+    start=date.fromisoformat(month+'-01')
+    next_month=date(start.year+(start.month==12),start.month%12+1,1).isoformat()
+    where="""FROM deliveries x JOIN branches b ON b.id=x.branch_id
+        JOIN daily_routes dr ON dr.id=x.daily_route_id JOIN routes r ON r.id=dr.route_id
+        LEFT JOIN delivery_driver_assignments dda ON dda.delivery_id=x.id
+        WHERE x.service_date>=? AND x.service_date<? AND x.service_date<=?
+          AND COALESCE(dda.driver_id,dr.driver_id)=? AND x.status<>'VOID'"""
+    params=[start.isoformat(),next_month,day,session['driver_id']]
+    if branch.strip():
+        escaped=branch.strip().replace('!','!!').replace('%','!%').replace('_','!_')
+        where+=" AND b.name LIKE ? ESCAPE '!'"
+        params.append('%'+escaped+'%')
+    size=20
+    c=db()
+    try:
+        total=c.execute('SELECT COUNT(*) AS n '+where,tuple(params)).fetchone()['n']
+        pages=max(1,(total+size-1)//size)
+        page=min(page,pages)
+        rows=[dict(x) for x in c.execute("""SELECT x.id,x.service_date,x.status,
+            x.document_final,x.document_return_final,x.outbound_final,x.inbound_final,
+            x.driver_confirmed_at,x.branch_signed_at,x.signer_name,x.correction_signer_name,
+            x.corrected_at,b.name branch_name,r.code route_code,
+            CASE WHEN dda.driver_id<>dr.driver_id THEN 1 ELSE 0 END is_support
+            """+where+""" ORDER BY x.service_date DESC,r.code,b.stop_order,x.id DESC LIMIT ? OFFSET ?""",
+            (*params,size,(page-1)*size)).fetchall()]
+        for row in rows:
+            proposal=pending_document_correction(c,row)
+            if proposal:
+                row['document_correction']={key:proposal[key] for key in ('reason','signer') if key in proposal} | {
+                    key:proposal[key] for key in DELIVERY_QUANTITY_FIELDS if key in proposal}
+        return {'month':month,'months':months,'page':page,'pages':pages,'total':total,'rows':rows}
+    finally:
+        c.close()
+
 @app.get('/api/driver/tomorrow-prefill')
 def driver_tomorrow_prefill(req:Request):
     session=driver_auth(req)
