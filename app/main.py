@@ -1947,6 +1947,47 @@ def driver_today(req:Request):
                 key:proposal[key] for key in ('id','reason','signer')
             } | {key:proposal[key] for key in DELIVERY_QUANTITY_FIELDS if key in proposal}
     c.close();return rows
+@app.get('/api/driver/history')
+def driver_history(req:Request, month:str|None=None):
+    session=driver_auth(req)
+    day=today()
+    year,mon=map(int,day[:7].split('-'))
+    serial=year*12+mon-1
+    months=[date((serial-i)//12,(serial-i)%12+1,1).strftime('%Y-%m') for i in range(12)]
+    selected=month if month is not None else months[0]
+    if selected not in months:
+        raise HTTPException(400,'僅支援最近 12 個月')
+    start=selected+'-01'
+    selected_serial=int(selected[:4])*12+int(selected[5:])-1
+    end=date((selected_serial+1)//12,(selected_serial+1)%12+1,1).isoformat()
+    c=db()
+    try:
+        rows=c.execute(f'''SELECT x.id,x.service_date,x.status,x.document_final,x.document_return_final,
+            x.outbound_final,x.inbound_final,x.signer_name,x.correction_signer_name,
+            x.branch_signed_at,x.driver_confirmed_at,x.corrected_at,x.note_final,
+            b.name branch_name,r.code route_code,
+            CASE WHEN dda.driver_id<>dr.driver_id THEN 1 ELSE 0 END is_support
+            FROM deliveries x JOIN branches b ON b.id=x.branch_id
+            JOIN daily_routes dr ON dr.id=x.daily_route_id JOIN routes r ON r.id=dr.route_id
+            LEFT JOIN delivery_driver_assignments dda ON dda.delivery_id=x.id
+            WHERE x.service_date>=? AND x.service_date<? AND x.service_date<=?
+              AND COALESCE(dda.driver_id,dr.driver_id)=? AND x.status<>'VOID'
+              AND (x.service_date<? OR {OPERATING_DELIVERY_SQL})
+            ORDER BY x.service_date DESC,r.code,b.stop_order,x.id''',
+            (start,end,day,session['driver_id'],day)).fetchall()
+        records=[]
+        for row in rows:
+            item=dict(row)
+            proposal=pending_document_correction(c,row)
+            if proposal:
+                item['document_correction']={key:proposal[key] for key in ('reason','signer',*DELIVERY_QUANTITY_FIELDS) if key in proposal}
+            records.append(item)
+        return JSONResponse({'month':selected,'months':months,'total':len(records),'records':records},
+                            headers=DRIVER_PAGE_HEADERS)
+    finally:
+        c.close()
+
+
 @app.get('/api/driver/tomorrow-prefill')
 def driver_tomorrow_prefill(req:Request):
     session=driver_auth(req)
