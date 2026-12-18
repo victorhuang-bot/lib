@@ -1704,6 +1704,14 @@ def delivery_quantities(delivery):
     return {key: delivery[f'{key}_final'] for key in DELIVERY_QUANTITY_FIELDS}
 
 
+def require_complete_branch_quantities(quantities):
+    labels = {'document':'公文－總館送出', 'document_return':'公文－分館送出',
+              'outbound':'圖書－倉庫送出', 'inbound':'圖書－分館送出'}
+    missing = [labels[key] for key in DELIVERY_QUANTITY_FIELDS if quantities[key] is None]
+    if missing:
+        raise HTTPException(400, '請填寫' + '、'.join(missing) + '（沒有收送請填 0）')
+
+
 def branch_quantity_history(c, delivery):
     fields = ','.join(f'{key}_final' for key in DELIVERY_QUANTITY_FIELDS)
     rows = c.execute(f"""SELECT {fields} FROM deliveries
@@ -1931,7 +1939,7 @@ def validate_office_document_review(c, entity_type, entity_id, payload):
 
 @app.get('/api/driver/today')
 def driver_today(req:Request):
-    s=driver_auth(req); c=db(); rows=[dict(x) for x in c.execute(f'''SELECT x.*,b.name branch_name,b.code branch_code,r.code route_code, CASE WHEN dda.driver_id<>dr.driver_id THEN 1 ELSE 0 END is_support FROM deliveries x JOIN branches b ON b.id=x.branch_id JOIN daily_routes dr ON dr.id=x.daily_route_id JOIN routes r ON r.id=dr.route_id LEFT JOIN delivery_driver_assignments dda ON dda.delivery_id=x.id WHERE ((x.service_date=? AND {OPERATING_DELIVERY_SQL}) OR ({PENDING_DOCUMENT_SQL}) OR (x.status='WAITING_DRIVER_CONFIRM' AND ({OFFICE_DRIVER_INFO_SQL} OR ({BRANCH_RECEIPT_SQL} AND x.service_date>=? AND x.service_date<=?)))) AND COALESCE(dda.driver_id,dr.driver_id)=? AND x.status<>'VOID' ORDER BY r.code,b.stop_order''',(today(),branch_history_earliest(),today(),s['driver_id'])).fetchall()]
+    s=driver_auth(req); c=db(); rows=[dict(x) for x in c.execute(f'''SELECT x.*,b.name branch_name,b.code branch_code,r.code route_code, CASE WHEN dda.driver_id<>dr.driver_id THEN 1 ELSE 0 END is_support FROM deliveries x JOIN branches b ON b.id=x.branch_id JOIN daily_routes dr ON dr.id=x.daily_route_id JOIN routes r ON r.id=dr.route_id LEFT JOIN delivery_driver_assignments dda ON dda.delivery_id=x.id WHERE ((x.service_date=? AND {OPERATING_DELIVERY_SQL}) OR ({PENDING_DOCUMENT_SQL}) OR (x.status='STOP_COMPLETED' AND x.service_date>=? AND x.service_date<=? AND (x.corrected_at IS NOT NULL OR EXISTS(SELECT 1 FROM audit_logs al WHERE al.entity_type='DELIVERY' AND al.entity_id=CAST(x.id AS TEXT) AND al.action='DRIVER_DOCUMENT_CONFIRMED'))) OR (x.status='WAITING_DRIVER_CONFIRM' AND ({OFFICE_DRIVER_INFO_SQL} OR ({BRANCH_RECEIPT_SQL} AND x.service_date>=? AND x.service_date<=?)))) AND COALESCE(dda.driver_id,dr.driver_id)=? AND x.status<>'VOID' ORDER BY r.code,b.stop_order''',(today(),branch_history_earliest(),today(),branch_history_earliest(),today(),s['driver_id'])).fetchall()]
     for row in rows:
         proposal=pending_document_correction(c,row)
         if proposal:
@@ -2811,11 +2819,7 @@ async def branch_sign(req:Request):
             if key in p and p[key] is not None:
                 quantities[key]=branch_document_quantity(p[key])
         verify_branch_quantity_review(p, quantities)
-        if quantities['document'] is None:
-            raise HTTPException(400,'請填寫公文－總館送出實收數量（無公文請填 0）')
-
-        if independent and any(value is None for value in quantities.values()):
-            raise HTTPException(400,'請核實四項收送數量，沒有請填 0')
+        require_complete_branch_quantities(quantities)
         if independent and 'quantity_review' not in p:
             raise HTTPException(400,'請先核對四項數量')
         note=p.get('note',x['note_final'])
@@ -2911,6 +2915,7 @@ async def branch_correct_document(req:Request):
             raise HTTPException(409,'配送資料已更新，請重新整理後再更正')
         before=delivery_quantities(x)
         verify_branch_quantity_review(p, before | quantities)
+        require_complete_branch_quantities(before | quantities)
         if not any(value!=before[key] for key,value in quantities.items()):
             raise HTTPException(400,'請至少更正一項數量')
         signer,signature=_selected_signing_identity(c,sess,p)

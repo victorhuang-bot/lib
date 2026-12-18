@@ -21,3 +21,18 @@ body[data-driver-view="tomorrow"] :is(#routeSwitcher,#list,#routeSigns) { displa
 }
 .driver-quantity-field .quantity-zero { justify-self: start; min-height: 44px; }
 :is(#list,#tomorrowPrefill) .quantity-item-heading strong { min-width: 0; }
+
+.driver-completed-stop summary {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: .75rem;
+  cursor: pointer;
+  min-height: 44px;
+  font-weight: 700;
+}
+.driver-completed-stop summary small { display: block; font-weight: 400; margin-top: .25rem; }
+.driver-completed-stop summary > .muted { font-size: .875rem; white-space: nowrap; }
+.driver-completed-stop[open] summary { margin-bottom: .75rem; }
+.driver-completed-stop summary > .muted::before { content: '▸ '; }
+.driver-completed-stop[open] summary > .muted::before { content: '▾ '; }

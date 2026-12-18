@@ -133,6 +133,12 @@ class DocumentCorrectionCases:
         self.assertEqual(self.post(sign, payload).status_code, 409)
         self.assertEqual(self.row(did)['document_final'], 5)
         payload['row_version'] = self.row(did)['row_version']
+        before = self.row(did)
+        self.assertEqual(self.post(sign, payload).status_code, 400)
+        self.assertEqual(self.row(did), before)
+        quantities['document_return'] = 0
+        payload['document_return'] = 0
+        payload['quantity_review'] = quantities
         self.ok(self.post(sign, payload))
         proposal = self.driver_proposal(did)
         self.assertEqual((proposal['document'],proposal['inbound']), (150,0))
@@ -214,7 +220,7 @@ class DocumentCorrectionCases:
             for request in (payload, {**payload, 'document': None}):
                 result = self.post(sign, request)
                 self.assertEqual(result.status_code, 400, result.text)
-                self.assertIn('實收數量', result.json()['detail'])
+                self.assertIn('公文－總館送出', result.json()['detail'])
                 self.assertEqual(self.row(did), before)
 
         missing_reason = self.post(sign, {**payload, 'document': 0, 'reason': ''})
@@ -357,7 +363,7 @@ class DocumentCorrectionCases:
         sign_status = self.ok(self.client.get('/api/secretary/sign-status?service_date='+day, headers=self.admin))
         self.assertEqual([r['code'] for r in sign_status['routes']], expected)
 
-    def test_late_signature_preserves_unfilled_fields_and_reviews_explicit_zero(self):
+    def test_late_signature_requires_all_fields_and_reviews_explicit_zero(self):
         did, _, person = self.prepare_stop()
         path = '/api/branch-session/sign'
         with self.connection() as c:
@@ -367,14 +373,58 @@ class DocumentCorrectionCases:
         for value in (-1, 1.5, True, ''):
             self.assertEqual(self.post(path, body | {'inbound': value}).status_code, 400)
         self.assertEqual(self.post(path, body | {'row_version': -1}).status_code, 409)
-        self.ok(self.post(path, body | {'inbound': 0, 'reason': '補簽現場清點為零'}))
+        before = self.row(did)
+        self.assertEqual(self.post(path, body | {'inbound': 0, 'reason': '補簽現場清點為零'}).status_code, 400)
+        self.assertEqual(self.row(did), before)
+        self.ok(self.post(path, body | {'document_return':0, 'inbound': 0, 'reason': '補簽現場清點為零'}))
         self.assertEqual(main.delivery_quantities(self.row(did)), {
-            'document': 5, 'document_return': None, 'outbound': 33, 'inbound': 44})
+            'document': 5, 'document_return': 0, 'outbound': 33, 'inbound': 44})
         proposal = self.driver_proposal(did)
         self.assertEqual(proposal['inbound'], 0)
         self.ok(self.confirm(did, proposal['id']))
         self.assertEqual(self.row(did)['inbound_final'], 0)
-        self.assertIsNone(self.row(did)['document_return_final'])
+        self.assertEqual(self.row(did)['document_return_final'], 0)
+
+    def test_normal_signature_requires_every_quantity_and_accepts_zero(self):
+        did, _, person = self.prepare_stop()
+        path = '/api/branch-session/sign'
+        for key in main.DELIVERY_QUANTITY_FIELDS:
+            with self.connection() as c:
+                c.execute(f'UPDATE deliveries SET {key}_final=NULL WHERE id=?', (did,))
+            payload = self.payload(did, person, document=5)
+            payload.pop(key)
+            before = self.row(did)
+            self.assertEqual(self.post(path, payload).status_code, 400)
+            self.assertEqual(self.row(did), before)
+            with self.connection() as c:
+                c.execute(f'UPDATE deliveries SET {key}_final=0 WHERE id=?', (did,))
+        self.ok(self.post(path, self.payload(did, person, document=0, document_return=0, outbound=0, inbound=0)))
+
+    def test_driver_can_review_historical_completed_correction(self):
+        day = (date.fromisoformat(main.today()) - timedelta(days=1)).isoformat()
+        did, _, person = self.prepare_stop(day)
+        with self.connection() as c:
+            c.execute("""UPDATE deliveries SET status='STOP_COMPLETED',branch_signed_at=?,
+                         branch_signature=?,signer_name='原簽收人',driver_confirmed_at=? WHERE id=?""",
+                      (day, signature(3), day, did))
+        path = '/api/branch-session/correct-document'
+        with self.connection() as c:
+            c.execute('UPDATE deliveries SET document_return_final=NULL WHERE id=?', (did,))
+        payload = self.payload(did, person, document=5, outbound=32, offset=7)
+        payload.pop('document_return')
+        before = self.row(did)
+        self.assertEqual(self.post(path, payload).status_code, 400)
+        self.assertEqual(self.row(did), before)
+        self.ok(self.post(path, payload | {'document_return': 0}))
+        proposal = self.driver_proposal(did)
+        self.assertEqual(proposal['outbound'], 32)
+        self.ok(self.confirm(did, proposal['id']))
+        rows = self.ok(self.client.get('/api/driver/today', headers=self.auth('driver-1')))
+        completed = next(row for row in rows if row['id']==did)
+        self.assertEqual((completed['status'],completed['outbound_final'],completed['document_return_final']), ('STOP_COMPLETED',32,0))
+        self.assertNotIn('document_correction', completed)
+        other = self.ok(self.client.get('/api/driver/today', headers=self.auth('driver-2')))
+        self.assertNotIn(did, [row['id'] for row in other])
 
     def test_four_quantity_corrections_preserve_effective_reports_and_history(self):
         did, _, person = self.prepare_stop()

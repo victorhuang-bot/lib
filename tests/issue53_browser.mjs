@@ -111,7 +111,7 @@ try {
         }
         const rows = endpoint === 'today'
           ? driverEditing?[{...driverStop,status:'WAITING_DRIVER',outbound_final:null}]:
-            !driverConfirmations.length?[driverStop]:[]
+            !driverConfirmations.length?[driverStop]:[{...driverStop,status:'STOP_COMPLETED',outbound_final:34,inbound_final:45,document_final:16,document_return_final:1,document_correction:null,corrected_at:'2026-12-08T12:00:00'}]
           : [];
         return route.fulfill({json: endpoint === 'tomorrow-prefill' ? {service_date: '2026-12-05', rows} : rows});
       }
@@ -171,6 +171,11 @@ try {
     await assertItemCards(page.locator('#work .delivery-quantities'),Object.keys(itemCards));
     assert.equal(await page.locator('#sig').isVisible(),false);
     assert.equal(await page.locator('#docReturn').inputValue(),'');
+    await page.locator('[data-quantity-check="received"]').check();
+    await page.locator('[data-quantity-check="sent"]').check();
+    assert.equal(await page.locator('#showQuantityReview').isDisabled(),true);
+    assert.equal(await page.locator('#quantityMissingNotice').isVisible(),true);
+    assert.equal(await page.locator('#sig').isVisible(),false);
     await page.locator('[data-zero-for="docReturn"]').click();
     assert.equal(await page.locator('#docReturn').inputValue(),'0');
     assert.equal(await page.locator('#inn').inputValue(),'44');
@@ -249,6 +254,14 @@ try {
     await confirmCorrection.click();
     await confirmCorrection.waitFor({state: 'detached'});
     assert.deepEqual(driverConfirmations, [{document_correction_id:41,row_version:2,quantity_review:{document:16,document_return:1,outbound:34,inbound:45}}]);
+    const completedStop = page.locator('details[data-completed-stop="1"]');
+    await completedStop.locator('summary').waitFor();
+    // The completed stop is still accessible and only the latest confirmed counts appear.
+    if(!await completedStop.evaluate(el=>el.open))await completedStop.locator('summary').click();
+    await completedStop.getByText('34 箱',{exact:true}).waitFor();
+    await completedStop.getByText('45 箱',{exact:true}).waitFor();
+    assert.equal(await completedStop.getByText('33 箱 → 34 箱',{exact:true}).count(),0);
+    assert.equal(await completedStop.locator('input').count(),0);
     driverEditing=true;
     await page.goto('https://fixture.invalid/driver');
     await page.locator('#o1').waitFor();

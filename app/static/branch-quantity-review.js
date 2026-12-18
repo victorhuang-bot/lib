@@ -7,7 +7,8 @@ function branchQuantityMarkup(correction=false, late=false) {
     const source=draft?.[key]!=null?'總館建議更正':data.quantity_sources?.[key]??(current!=null?'既有配送紀錄':'');
     return quantityFieldMarkup(key,id,correction?draft?.[key]:current,current,source,!correction&&!late&&key==='outbound'&&current!=null);
   },group=>`<label class="quantity-check"><input type="checkbox" data-quantity-check="${group.id}"> 已核對${group.title}的數量</label>`,true)}
-  <p class="muted">留白沿用目前紀錄。沒有數量請填 0。</p>
+  <p class="muted">四項數量皆須填妥才能簽名；已填的數量可沿用，沒有收送請填 0。</p>
+  <p id="quantityMissingNotice" class="notice" role="status" hidden>尚有數量未填，沒有收送請填 0，填妥後才能簽名。</p>
   <button id="showQuantityReview" class="btn" type="button" disabled>查看四項數量對照</button>
   <section id="quantityReview" class="quantity-review" hidden>
     <table>
@@ -40,7 +41,9 @@ function initBranchQuantityReview(fields, correction=false) {
   confirmedBranchQuantities=null;
 
   function updateChecks(){
-    show.disabled=!checks.every(check=>check.checked);
+    const missing=inputs.some(([key,input])=>input.value===''&&current(key)==null);
+    show.disabled=missing||!checks.every(check=>check.checked);
+    document.getElementById('quantityMissingNotice').hidden=!missing;
   }
   function closeReview(){
     displayed=null;
@@ -74,15 +77,12 @@ function initBranchQuantityReview(fields, correction=false) {
     if(!check.checked)closeReview();
     updateChecks();
   });
+  updateChecks();
   show.addEventListener('click',()=>{
     if(show.disabled)return;
     const entered=readBranchQuantities(fields);
     if(!entered)return;
-    if(!correction&&(entered.document??current('document'))==null){
-      alert('請填寫公文－總館送出實收數量（無公文請填 0）');
-      return;
-    }
-    if(!correction&&data.requires_actual_receipt&&fields.some(([key])=>(entered[key]??current(key))==null)){
+    if(fields.some(([key])=>(entered[key]??current(key))==null)){
       alert('請核實四項收送數量，沒有請填 0');return;
     }
     const warnings=[];
@@ -122,5 +122,6 @@ function reviewedBranchQuantities(fields){
   if(!confirmedBranchQuantities)return null;
   const entered=readBranchQuantities(fields);
   return entered&&fields.every(([key])=>
+    confirmedBranchQuantities[key]!=null&&
     (entered[key]??data[key+'_final']??null)===confirmedBranchQuantities[key])?entered:null;
 }
