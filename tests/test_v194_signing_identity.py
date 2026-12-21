@@ -17,6 +17,18 @@ def signature(ink=True):
     return 'data:image/png;base64,'+base64.b64encode(stream.getvalue()).decode()
 
 
+def footprint_signature(mark):
+    image=Image.new('RGBA',(600,220),(0,0,0,0))
+    draw=ImageDraw.Draw(image)
+    if mark=='dot': draw.point((100,100),fill='black')
+    elif mark=='blob': draw.ellipse((100,100,108,108),fill='black')
+    elif mark=='short': draw.line((100,100,116,110),fill='black',width=3)
+    elif mark=='faint': draw.line((100,100,160,112),fill=(0,0,0,10),width=3)
+    elif mark=='compact': draw.line((100,100,114,91,130,105),fill='black',width=2)
+    stream=io.BytesIO();image.save(stream,format='PNG')
+    return 'data:image/png;base64,'+base64.b64encode(stream.getvalue()).decode()
+
+
 class SigningIdentityTests(unittest.TestCase):
     setUp=fixture.V194Tests.setUp
     connection=fixture.V194Tests.connection
@@ -139,12 +151,21 @@ class SigningIdentityTests(unittest.TestCase):
         for mode in ('normal','late','correct'):
             for changes in ({'signer_id':None},{'signer_id':True},{'signer_id':'1'},
                             {'signature':''},{'signature':signature(False)},
+                            *({'signature':footprint_signature(mark)} for mark in ('dot','blob','short','faint')),
                             {'signature':'data:image/png;base64,bm90LWEtcmVhbC1pbWFnZQ=='},
                             {'signature':'https://invalid.example/signature.png'}):
                 with self.subTest(mode=mode,changes=changes):
                     did=self.task(mode);before=self.row(did)
                     r=self.submit(person,mode,**changes);self.assertEqual(r.status_code,400,r.text)
                     self.assertEqual(before,self.row(did))
+
+    def test_compact_handwriting_is_accepted_in_all_three_flows(self):
+        person=self.person()
+        for mode in ('normal','late','correct'):
+            with self.subTest(mode=mode):
+                self.task(mode)
+                r=self.submit(person,mode,signature=footprint_signature('compact'))
+                self.assertEqual(r.status_code,200,r.text)
 
     def test_canonical_name_cannot_be_forged(self):
         person=self.person();did=self.task()

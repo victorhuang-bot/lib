@@ -2569,7 +2569,7 @@ def _signer_branch(c,session):
 
 
 def _selected_signing_identity(c,session,payload):
-    """Snapshot an active, branch-scoped name and require a nonblank raster signature."""
+    """Snapshot an active, branch-scoped name and require meaningful signature ink."""
     _signer_branch(c,session)
     ident=payload.get('signer_id')
     if isinstance(ident,bool) or not isinstance(ident,int) or ident<=0:
@@ -2580,11 +2580,11 @@ def _selected_signing_identity(c,session,payload):
     if 'signer' in payload and payload['signer']!=person['name']:
         raise HTTPException(409,'所選人員姓名已變更，請重新載入並選擇')
     signature=payload.get('signature')
-    validate_branch_signature(signature)
+    validate_branch_signature(signature, require_handwriting=True)
     return person['name'],signature
 
 
-def validate_branch_signature(signature):
+def validate_branch_signature(signature, *, require_handwriting=False):
     if not isinstance(signature,str) or len(signature)>4000000 or not re.fullmatch(r'data:image/(?:png|jpeg);base64,[A-Za-z0-9+/=]+',signature):
         raise HTTPException(400,'請完成手寫簽名')
     try:
@@ -2598,6 +2598,17 @@ def validate_branch_signature(signature):
             rendered=Image.alpha_composite(white,rgba).convert('RGB')
             if ImageChops.difference(rendered,white.convert('RGB')).getbbox() is None:
                 raise ValueError('Blank signature')
+            if require_handwriting:
+                # Match the branch canvas check: ignore transparent/faint marks;
+                # require a modest ink footprint, not a particular name or shape.
+                red,green,blue=rendered.split()
+                darkest=ImageChops.darker(ImageChops.darker(red,green),blue)
+                mask=darkest.point(lambda value:255 if value<=223 else 0)
+                bounds=mask.getbbox()
+                if not bounds or max(bounds[2]-bounds[0],bounds[3]-bounds[1])<24 or mask.histogram()[255]<32:
+                    raise HTTPException(400,'簽名筆跡過少，請清除後重新完成手寫簽名')
+    except HTTPException:
+        raise
     except Exception:
         raise HTTPException(400,'請完成有效的手寫簽名')
 

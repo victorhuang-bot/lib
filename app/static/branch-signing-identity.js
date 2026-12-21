@@ -21,13 +21,23 @@ function selectedBranchSigningPerson() {
   const option = select.selectedOptions[0];
   return {signer_id:Number(select.value), signer:option.textContent};
 }
-function branchSignatureHasInk(canvas) {
-  if (!canvas) return false;
+// Same minimum footprint as the server, measured in backing-canvas pixels.
+function branchSignatureInkState(canvas) {
+  if (!canvas) return 'empty';
   const pixels = canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data;
+  let count=0,minX=canvas.width,minY=canvas.height,maxX=-1,maxY=-1;
   for (let i=0;i<pixels.length;i+=4) {
-    if(pixels[i+3] && (pixels[i]<255 || pixels[i+1]<255 || pixels[i+2]<255))return true;
+    const darkness=(255-Math.min(pixels[i],pixels[i+1],pixels[i+2]))*pixels[i+3]/255;
+    if(darkness<31.5)continue;
+    const x=(i/4)%canvas.width,y=Math.floor(i/4/canvas.width);
+    count++;minX=Math.min(minX,x);minY=Math.min(minY,y);
+    maxX=Math.max(maxX,x);maxY=Math.max(maxY,y);
   }
-  return false;
+  if(!count)return 'empty';
+  return count>=32&&Math.max(maxX-minX+1,maxY-minY+1)>=24?'valid':'short';
+}
+function branchSignatureHasInk(canvas) {
+  return branchSignatureInkState(canvas)==='valid';
 }
 function updateBranchSigningReady() {
   const person = confirmedBranchQuantities && selectedBranchSigningPerson();
@@ -35,7 +45,12 @@ function updateBranchSigningReady() {
   if(canvas)canvas.style.pointerEvents=person?'auto':'none';
   const button = document.getElementById('branchSignBtn') || document.getElementById('branchCorrectBtn');
   const reason = document.getElementById('reason');
-  if(button)button.disabled=!person || !branchSignatureHasInk(canvas) || Boolean(reason&&!reason.value.trim());
+  const ink=branchSignatureInkState(canvas);
+  if(button)button.disabled=!person || ink!=='valid' || Boolean(reason&&!reason.value.trim());
+  const notice=document.getElementById('branchSignatureNotice');
+  const message=ink==='short'?'簽名筆跡過少，請清除後重新完成手寫簽名。':ink==='valid'?'簽名筆跡已符合基本檢查。':'請完成手寫簽名。';
+  if(notice&&notice.textContent!==message)notice.textContent=message;
+  if(notice)notice.classList.toggle('notice',ink==='short');
 }
 async function refreshBranchSigningChoices() {
   const select=document.getElementById('signer');
@@ -70,6 +85,7 @@ function initBranchSigningIdentity() {
   select.addEventListener('change',updateBranchSigningReady);
   canvas.addEventListener('pointermove',()=>queueMicrotask(updateBranchSigningReady));
   canvas.addEventListener('pointerup',()=>queueMicrotask(updateBranchSigningReady));
+  canvas.addEventListener('pointercancel',()=>queueMicrotask(updateBranchSigningReady));
   document.getElementById('reason')?.addEventListener('input',updateBranchSigningReady);
   updateBranchSigningReady();
   return refreshBranchSigningChoices();

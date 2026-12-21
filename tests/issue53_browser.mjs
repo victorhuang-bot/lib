@@ -213,11 +213,23 @@ try {
       await page.locator('#signer').selectOption('1');
       const canvas = page.locator('#sig');
       await canvas.scrollIntoViewIfNeeded();
+      const button=page.locator('#branchSignBtn, #branchCorrectBtn');
+      assert.equal(await button.isDisabled(),true);
+      // A visible dot must not count as a completed signature.
+      await canvas.evaluate(el=>{
+        el.getContext('2d').fillRect(100,100,3,3);
+        el.dispatchEvent(new PointerEvent('pointerup'));
+      });
+      assert.equal(await button.isDisabled(),true);
+      assert.match(await page.locator('#branchSignatureNotice').textContent(),/簽名筆跡過少/);
+      await page.getByRole('button',{name:'清除簽名'}).click();
+      assert.equal(await button.isDisabled(),true);
       const box = await canvas.boundingBox();
       await page.mouse.move(box.x + 12, box.y + 12);
       await page.mouse.down();
       await page.mouse.move(box.x + 60, box.y + 34, {steps: 5});
       await page.mouse.up();
+      assert.equal(await button.isDisabled(),false);
     }
     await sign();
     await page.locator('#branchSignBtn').click();
