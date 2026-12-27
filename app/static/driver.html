@@ -1,4 +1,4 @@
-<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" type="image/png" href="/static/moving-match-favicon.png"><title>司機工作頁</title><link rel="stylesheet" href="/static/style.css"><link rel="stylesheet" href="/static/route-identity.css"><link rel="stylesheet" href="/static/delivery-quantities.css"><link rel="stylesheet" href="/static/driver-workspace.css?v=history2"><style>
+<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" type="image/png" href="/static/moving-match-favicon.png"><title>司機工作頁</title><link rel="stylesheet" href="/static/style.css"><link rel="stylesheet" href="/static/route-identity.css"><link rel="stylesheet" href="/static/delivery-quantities.css"><link rel="stylesheet" href="/static/driver-workspace.css?v=claim1"><style>
 .driver-mobile-summary{display:none}
 @media(max-width:700px){
 .driver-desktop-summary{display:none}
@@ -51,7 +51,7 @@
 </div>
 <button id="driverLogout" class="btn alt hidden" type="button">登出</button>
 <div id="routeSwitcher" class="hidden" style="margin:12px 0"></div>
-<div id="list" class="hidden"></div><div id="tomorrowPrefill" class="hidden"></div><div id="routeSigns" class="hidden"></div><section id="driverHistory" class="hidden" aria-label="歷史配送紀錄"></section><section id="driverHistorySigns" class="hidden" aria-label="歷史待補簽"></section><div id="msg"></div></div></main><script src="/static/common.js"></script><script src="/static/route-identity.js"></script><script src="/static/delivery-quantities.js"></script><script src="/static/driver-workspace.js?v=history2" defer></script><script>
+<div id="list" class="hidden"></div><div id="tomorrowPrefill" class="hidden"></div><div id="routeSigns" class="hidden"></div><section id="driverHistory" class="hidden" aria-label="歷史配送紀錄"></section><section id="driverHistorySigns" class="hidden" aria-label="歷史待補簽"></section><div id="msg"></div></div></main><script src="/static/common.js"></script><script src="/static/route-identity.js"></script><script src="/static/delivery-quantities.js"></script><script src="/static/driver-workspace.js?v=claim1" defer></script><script>
 function fmtDateTime(v){
   if(v===null||v===undefined||v==='') return '—';
   const s=String(v).trim();
@@ -85,6 +85,7 @@ function clearLegacyDriverSession(){
 
 function showDriverLogin(message=''){
   clearTimeout(driverExpiryTimer);
+  document.getElementById('claimPicker')?.remove();
   document.getElementById('driverTitle').textContent='司機登入';
   unlock.classList.remove('hidden');
   driverLogout.classList.add('hidden');
@@ -174,47 +175,90 @@ async function showClaimPicker(){
  if(claimPickerBusy||document.getElementById('claimPicker'))return;
  claimPickerBusy=true;
  try{
-  const rows=await dapi('/api/driver/claim-options');
-  if(!rows.length){alert('今日沒有符合自主接手條件的站點，若仍需交接請總館秘書指派。');return}
   const colors={'1':'#174EA6','2':'#16803C','3':'#B45309','4':'#7939A8','5':'#B42332','6':'#087E8B'};
-  const dialog=document.createElement('dialog');dialog.id='claimPicker';dialog.setAttribute('aria-label','自主接手');
+  const dialog=document.createElement('dialog');dialog.id='claimPicker';dialog.setAttribute('aria-label','自主接手與預約');
   document.body.append(dialog);
-  let submitting=false;
+  let submitting=false,data,day,rows=[];
   const close=()=>{if(!submitting)dialog.close()};
   dialog.addEventListener('close',()=>dialog.remove(),{once:true});
   dialog.addEventListener('cancel',e=>{if(submitting)e.preventDefault()});
   function button(label,fn,color){const b=document.createElement('button');b.type='button';b.className='claim-card';b.textContent=label;if(color)b.style.background=color;b.addEventListener('click',fn);return b}
   function heading(label){dialog.replaceChildren();const h=document.createElement('h2');h.textContent=label;dialog.append(h)}
+  function message(value,role='status'){const p=document.createElement('p');p.textContent=value;p.setAttribute('role',role);dialog.append(p);return p}
+  async function request(action){
+    if(submitting)return;
+    submitting=true;
+    dialog.querySelectorAll('button,input').forEach(b=>b.disabled=true);
+    const error=message('','alert');
+    try{await action()}
+    catch(e){if(error.isConnected)error.textContent=e.message;else if(dialog.isConnected)message(e.message,'alert')}
+    finally{submitting=false;dialog.querySelectorAll('button,input').forEach(b=>b.disabled=false)}
+  }
+  async function home(){
+    data=await dapi('/api/driver/claim-reservations');
+    if(!dialog.isConnected||!unlock.classList.contains('hidden'))return;
+    day=day||data.today;
+    heading('自主接手／預約');
+    message('可選今日至未來 14 天；預約只影響所選日期。');
+    const label=document.createElement('label');label.textContent='配送日期';label.htmlFor='claimDate';
+    const input=document.createElement('input');input.id='claimDate';input.type='date';input.min=data.today;input.max=data.max_date;input.value=day;input.required=true;
+    dialog.append(label,input);
+    dialog.append(button('選擇路線',()=>request(async()=>{
+      if(!input.reportValidity())return;
+      day=input.value;
+      rows=await dapi('/api/driver/claim-options?service_date='+encodeURIComponent(day));
+      if(dialog.isConnected&&unlock.classList.contains('hidden'))chooseRoute();
+    }),'#174EA6'));
+    const h=document.createElement('h3');h.textContent='我的已預約任務';dialog.append(h);
+    if(!data.reservations.length)message('目前沒有本人預約。');
+    for(const r of data.reservations){
+      const box=document.createElement('section');box.className='claim-reservation';
+      const title=document.createElement('strong');title.textContent=r.service_date+'｜'+r.route_code+' 線｜'+r.stops.length+' 站';
+      const names=document.createElement('p');names.textContent=r.stops.map(x=>x.name).join('、');box.append(title,names);
+      if(r.can_cancel)box.append(button('取消預約',()=>request(async()=>{
+        if(!confirm('確定取消 '+r.service_date+' 第 '+r.route_code+' 線的 '+r.stops.length+' 站預約，交還原司機？'))return;
+        await dapi('/api/driver/claim-reservations/'+r.daily_route_id+'/cancel',{method:'POST',body:JSON.stringify({delivery_ids:r.stops.map(x=>x.id)})});
+        alert('預約已取消');await home();await load();
+      }),'#B42332'));
+      else{const p=document.createElement('p');p.textContent='作業已開始或日報已鎖定，請由總館調度。';box.append(p)}
+      dialog.append(box);
+    }
+    dialog.append(button('關閉',close,'#475467'));
+  }
   function chooseRoute(){
-   heading('選擇接手路線');
-   const grid=document.createElement('div');grid.className='claim-routes';
-   for(const code of [...new Set(rows.map(x=>String(x.route_code)))])grid.append(button(code+' 線',()=>chooseStop(code),colors[code]||'#344054'));
-   dialog.append(grid,button('取消',close,'#475467'));
+    heading('選擇接手路線');
+    message(day+'｜'+driverDateLabel(day));
+    if(!rows.length)message('所選日期沒有符合自主接手條件的站點。');
+    const grid=document.createElement('div');grid.className='claim-routes';
+    for(const code of [...new Set(rows.map(x=>String(x.route_code)))])grid.append(button(code+' 線',()=>chooseScope(code),colors[code]||'#344054'));
+    dialog.append(grid,button('返回選擇日期',()=>request(home),'#475467'),button('取消',close,'#475467'));
+  }
+  function chooseScope(code){
+    heading(day+'｜第 '+code+' 線');
+    const stops=rows.filter(x=>String(x.route_code)===code);
+    dialog.append(button('整條路線',()=>reviewClaim(code,stops,0,'all'),colors[code]||'#344054'),
+      button('從指定分館開始',()=>chooseStop(code),colors[code]||'#344054'),button('返回路線',chooseRoute,'#475467'));
   }
   function chooseStop(code){
-   heading('第 '+code+' 線｜選擇起始分館');
-   const stops=rows.filter(x=>String(x.route_code)===code);
-   stops.forEach((stop,i)=>dialog.append(button((i+1)+'. '+stop.branch_name+'\n目前：'+(stop.current_driver_name||'未指派'),()=>reviewClaim(code,stops,i),colors[code]||'#344054')));
-   dialog.append(button('返回路線',chooseRoute,'#475467'),button('取消',close,'#475467'));
+    heading('第 '+code+' 線｜選擇起始分館');message(day);
+    const stops=rows.filter(x=>String(x.route_code)===code);
+    stops.forEach((stop,i)=>dialog.append(button((i+1)+'. '+stop.branch_name+'\n目前：'+(stop.current_driver_name||'未指派'),()=>reviewClaim(code,stops,i,'remaining'),colors[code]||'#344054')));
+    dialog.append(button('返回接手範圍',()=>chooseScope(code),'#475467'),button('取消',close,'#475467'));
   }
-  function reviewClaim(code,stops,i){
-   heading('確認接手');
-   const stop=stops[i],p=document.createElement('p');
-   p.textContent=driverDateLabel(stop.service_date||new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Taipei',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date()))+'｜第 '+code+' 線｜從 '+stop.branch_name+' 開始。預計 '+(stops.length-i)+' 站；已開始、完成或其他支援司機已接手的站點會略過，以伺服器結果為準。';
-   const list=document.createElement('p');list.textContent=stops.slice(i).map(x=>x.branch_name).join('、');
-   const error=document.createElement('p');error.setAttribute('role','alert');
-   const confirmButton=button('確認接手',async()=>{
-    if(submitting)return;submitting=true;
-    dialog.querySelectorAll('button').forEach(b=>b.disabled=true);
-    try{
-     const result=await dapi('/api/driver/claim-stations',{method:'POST',body:JSON.stringify({daily_route_id:stop.daily_route_id,start_delivery_id:stop.delivery_id})});
-     submitting=false;dialog.close();alert('成功接手 '+result.reassigned+' 站');selectedRoute=code;taskFilter='all';await load();
-    }catch(e){error.textContent=e.message;if(!dialog.isConnected)alert(e.message)}
-    finally{submitting=false;dialog.querySelectorAll('button').forEach(b=>b.disabled=false)}
-   },colors[code]||'#344054');
-   dialog.append(p,list,error,confirmButton,button('返回分館',()=>chooseStop(code),'#475467'),button('取消',close,'#475467'));
+  function reviewClaim(code,stops,i,scope){
+    const future=day>data.today,chosen=stops.slice(i);
+    heading(future?'確認提前預約':'確認接手');
+    message(day+'｜第 '+code+' 線｜'+(scope==='all'?'整條路線':'從 '+chosen[0].branch_name+' 開始')+'，預計 '+chosen.length+' 站。'+(future?'範圍如有其他司機接手或作業已開始，系統將拒絕預約。':'已開始、完成或其他支援司機已接手的站點會略過，以伺服器結果為準。'));
+    message(chosen.map(x=>x.branch_name).join('、'));
+    dialog.append(button(future?'確認預約接手':'確認接手',()=>request(async()=>{
+      const result=await dapi('/api/driver/claim-stations',{method:'POST',body:JSON.stringify({service_date:day,scope,daily_route_id:chosen[0].daily_route_id,start_delivery_id:chosen[0].delivery_id,expected_delivery_ids:chosen.map(x=>x.delivery_id)})});
+      alert((future?'預約成功 ':'成功接手 ')+result.reassigned+' 站');
+      if(future){await home();await load()}
+      else {dialog.close();selectedRoute=code;taskFilter='all';await load()}
+    }),colors[code]||'#344054'),button('返回接手範圍',()=>chooseScope(code),'#475467'),button('取消',close,'#475467'));
   }
-  chooseRoute();dialog.showModal();
+  heading('自主接手／預約');dialog.append(button('關閉',close,'#475467'));
+  dialog.showModal();await request(home);
  }catch(e){document.getElementById('claimPicker')?.remove();alert(e.message)}
  finally{claimPickerBusy=false}
 }
@@ -233,6 +277,7 @@ async function load(){
   itemMap={};
   for(const it of its||[]){(itemMap[it.delivery_id]??=[]).push(it)}
 
+  if(typeof refreshHistoryWorkCount==='function')refreshHistoryWorkCount();
   const available=driverRouteCodes();
   if(!available.includes(selectedRoute))selectedRoute=null;
   renderRouteSwitcher(available);
@@ -347,13 +392,15 @@ async function saveTomorrowQty(id){
   }
 }
 
+function driverHistoryWorkView(){return document.body.dataset.driverView==='history-work'}
+function driverRowInView(row){return Boolean(row.historical)===driverHistoryWorkView()}
 function driverRouteCodes(){
-  return [...new Set([...todayRoutes.map(r=>String(r.code)),...todayDeliveries.map(d=>String(d.route_code))])]
+  return [...new Set([...todayRoutes.filter(driverRowInView).map(r=>String(r.code)),...todayDeliveries.filter(driverRowInView).map(d=>String(d.route_code))])]
     .sort((a,b)=>a.localeCompare(b,undefined,{numeric:true}));
 }
 function renderRouteSwitcher(routes){
   routeSwitcher.innerHTML=`<div class="card">
-    <h2>配送任務</h2>
+    <h2>${driverHistoryWorkView()?'歷史待處理':'今日配送任務'}</h2>
     <div class="driver-task-top" aria-label="任務類型">
       <button class="btn task-all" aria-pressed="${taskFilter==='all'}" onclick="filterDriverTasks('all')">全部</button>
       <button class="btn task-home" aria-pressed="${taskFilter==='home'}" onclick="filterDriverTasks('home')">本線</button>
@@ -363,7 +410,7 @@ function renderRouteSwitcher(routes){
       `<button class="btn alt" aria-pressed="${selectedRoute===code}" onclick="selectDriverRoute(${index})">${routeIdentity(code)}</button>`).join('')}</div>
     <div class="driver-task-bottom">
       <button class="btn task-support" aria-pressed="${taskFilter==='support'}" onclick="filterDriverTasks('support')">跨線支援</button>
-      <button class="btn task-claim" onclick="showClaimPicker()">自主接手</button>
+      ${driverHistoryWorkView()?'':'<button class="btn task-claim" onclick="showClaimPicker()">自主接手／預約</button>'}
     </div>
   </div>`;
 }
@@ -385,7 +432,7 @@ async function selectDriverRoute(index){
 }
 
 function matchesDriverTasks(row,code){
-  return (!selectedRoute||String(code)===selectedRoute)
+  return driverRowInView(row)&&(!selectedRoute||String(code)===selectedRoute)
     && (taskFilter==='all'||Boolean(row.is_support)===(taskFilter==='support'));
 }
 
@@ -499,7 +546,10 @@ async function confirmStop(id,proposalId){
 async function corr(id){let current=document.querySelector('[data-inbound="'+id+'"]')?.dataset.value||'';let note=prompt('請輸入需要分館重新確認的原因（目前圖書－分館送出：'+(current||'—')+'）','請重新確認圖書－分館送出數量');if(note===null)return;try{await dapi('/api/driver/deliveries/'+id+'/request-correction',{method:'POST',body:JSON.stringify({note})});load()}catch(e){alert(e.message)}}
 async function deferBranchSign(id){if(!confirm('確認本站今日運送已完成，分館改為之後補填數量與簽名？\n分館修改已填數量時，司機須再次確認。'))return;try{await dapi('/api/driver/deliveries/'+id+'/defer-branch-sign',{method:'POST'});await load()}catch(e){alert(e.message)}}
 
+let routeSignRenderSeq=0;
 async function loadRouteSigns(){
+  const seq=++routeSignRenderSeq;
+  const workView=driverHistoryWorkView();
   const rs=todayRoutes.filter(r=>matchesDriverTasks(r,r.code));
   routeSigns.classList.toggle('hidden',!rs.length);
   const cards=[];
@@ -509,11 +559,12 @@ async function loadRouteSigns(){
     cards.push(routeSummaryCard(sm,!!r.segment_signed_at,canSign,r));
   }
   const all=[];
-  for(const r of todayRoutes.filter(r=>!r.historical)){
+  for(const r of todayRoutes.filter(r=>!driverHistoryWorkView()&&!r.historical)){
     const sm=await dapi('/api/driver/routes/'+r.id+'/summary');
     all.push(sm);
   }
   if(all.length>1)cards.push(driverGrandSummaryCard(all));
+  if(seq!==routeSignRenderSeq||workView!==driverHistoryWorkView()||!unlock.classList.contains('hidden'))return;
   routeSigns.innerHTML=cards.join('');
   rs.filter(r=>r.completed===r.total&&r.total>0&&!r.segment_signed_at).forEach(r=>setupRouteCanvas(r.id));
 }

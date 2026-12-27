@@ -1941,6 +1941,7 @@ def validate_office_document_review(c, entity_type, entity_id, payload):
 def driver_today(req:Request):
     s=driver_auth(req); c=db(); rows=[dict(x) for x in c.execute(f'''SELECT x.*,b.name branch_name,b.code branch_code,r.code route_code, CASE WHEN dda.driver_id<>dr.driver_id THEN 1 ELSE 0 END is_support FROM deliveries x JOIN branches b ON b.id=x.branch_id JOIN daily_routes dr ON dr.id=x.daily_route_id JOIN routes r ON r.id=dr.route_id LEFT JOIN delivery_driver_assignments dda ON dda.delivery_id=x.id WHERE ((x.service_date=? AND {OPERATING_DELIVERY_SQL}) OR ({PENDING_DOCUMENT_SQL}) OR (x.status='STOP_COMPLETED' AND x.service_date>=? AND x.service_date<=? AND (x.corrected_at IS NOT NULL OR EXISTS(SELECT 1 FROM audit_logs al WHERE al.entity_type='DELIVERY' AND al.entity_id=CAST(x.id AS TEXT) AND al.action='DRIVER_DOCUMENT_CONFIRMED'))) OR (x.status='WAITING_DRIVER_CONFIRM' AND ({OFFICE_DRIVER_INFO_SQL} OR ({BRANCH_RECEIPT_SQL} AND x.service_date>=? AND x.service_date<=?)))) AND COALESCE(dda.driver_id,dr.driver_id)=? AND x.status<>'VOID' ORDER BY r.code,b.stop_order''',(today(),branch_history_earliest(),today(),branch_history_earliest(),today(),s['driver_id'])).fetchall()]
     for row in rows:
+        row['historical']=row['service_date']<today()
         proposal=pending_document_correction(c,row)
         if proposal:
             row['document_correction']={
@@ -4314,72 +4315,202 @@ async def emergency_dispatch(rid:int,req:Request):
 
 # Unified station ownership: driver self-claim and secretary reassignment share
 # delivery_driver_assignments and route_handoffs, never rewrite signed stops.
+DRIVER_RESERVATION_DAYS = 14
+ADVANCE_CLAIM_REASON = 'DRIVER_ADVANCE_CLAIM'
+
+
+def driver_claim_day(value=None):
+    day=today() if value is None else value
+    end=(date.fromisoformat(today())+timedelta(days=DRIVER_RESERVATION_DAYS)).isoformat()
+    try:
+        if not isinstance(day,str) or date.fromisoformat(day).isoformat()!=day or not today()<=day<=end:
+            raise ValueError
+    except ValueError:
+        raise HTTPException(400,'僅可選擇今日至未來 14 天')
+    return day
+
+
+def claim_route_open(c,dr):
+    return (dr['status']=='ACTIVE' and not dr['secretary_signed_at'] and not dr['secretary_signature']
+            and not dr['driver_signed_at'] and not dr['driver_signature']
+            and not is_report_locked(c,dr['service_date']))
+
+
+def claim_stop_unstarted(row):
+    return (row['status'] in ('WAITING_SECRETARY','WAITING_DRIVER')
+            and row['outbound_original'] is None and row['outbound_final'] is None
+            and not row['branch_signed_at'] and not row['branch_signature']
+            and not row['driver_confirmed_at'] and not row['receipt_at'] and not row['correction_signature']
+            and row['inbound_final'] is None)
+
+
 @app.get('/api/driver/claim-options')
-def driver_claim_options(req:Request):
-    s=driver_auth(req); c=db()
-    rows=[dict(x) for x in c.execute(f"""SELECT x.id delivery_id,dr.id daily_route_id,r.code route_code,b.name branch_name,b.stop_order,
-           x.status,COALESCE(a.driver_id,dr.driver_id) current_driver_id,d.name current_driver_name
-           FROM deliveries x JOIN daily_routes dr ON dr.id=x.daily_route_id
-           JOIN routes r ON r.id=dr.route_id JOIN branches b ON b.id=x.branch_id
-           LEFT JOIN delivery_driver_assignments a ON a.delivery_id=x.id
-           LEFT JOIN drivers d ON d.id=COALESCE(a.driver_id,dr.driver_id)
-           WHERE x.service_date=? AND {OPERATING_DELIVERY_SQL} AND dr.secretary_signed_at IS NULL
-             AND x.status IN ('WAITING_SECRETARY','WAITING_DRIVER')
-             AND x.outbound_original IS NULL AND x.branch_signed_at IS NULL
-             AND x.driver_confirmed_at IS NULL AND a.delivery_id IS NULL
-             AND COALESCE(a.driver_id,dr.driver_id)<>?
-           ORDER BY {route_code_order()},b.stop_order""",(today(),s['driver_id'])).fetchall()]
-    c.close();return rows
+def driver_claim_options(req:Request,service_date:str|None=None):
+    session=driver_auth(req);day=driver_claim_day(service_date);c=db()
+    try:
+        if is_report_locked(c,day):
+            return JSONResponse([],headers=DRIVER_PAGE_HEADERS)
+        rows=[dict(x) for x in c.execute(f"""SELECT x.id delivery_id,dr.id daily_route_id,r.code route_code,b.name branch_name,b.stop_order,
+               x.service_date,x.status,x.row_version,COALESCE(a.driver_id,dr.driver_id) current_driver_id,d.name current_driver_name
+               FROM deliveries x JOIN daily_routes dr ON dr.id=x.daily_route_id
+               JOIN routes r ON r.id=dr.route_id JOIN branches b ON b.id=x.branch_id
+               LEFT JOIN delivery_driver_assignments a ON a.delivery_id=x.id
+               LEFT JOIN drivers d ON d.id=COALESCE(a.driver_id,dr.driver_id)
+               WHERE x.service_date=? AND {OPERATING_DELIVERY_SQL} AND r.active=1 AND dr.status='ACTIVE'
+                 AND dr.secretary_signed_at IS NULL AND dr.secretary_signature IS NULL
+                 AND dr.driver_signed_at IS NULL AND dr.driver_signature IS NULL
+                 AND x.status IN ('WAITING_SECRETARY','WAITING_DRIVER')
+                 AND x.outbound_original IS NULL AND x.outbound_final IS NULL
+                 AND x.branch_signed_at IS NULL AND x.branch_signature IS NULL
+                 AND x.driver_confirmed_at IS NULL AND x.receipt_at IS NULL AND x.correction_signature IS NULL
+                 AND x.inbound_final IS NULL AND a.delivery_id IS NULL
+                 AND dr.driver_id<>?
+                 AND NOT EXISTS(SELECT 1 FROM route_segment_signatures ss
+                     WHERE ss.daily_route_id=dr.id AND ss.driver_id=?)
+               ORDER BY {route_code_order()},b.stop_order,x.id""",
+               (day,session['driver_id'],session['driver_id'])).fetchall()]
+        return JSONResponse(rows,headers=DRIVER_PAGE_HEADERS)
+    finally:
+        c.close()
+
 
 @app.post('/api/driver/claim-stations')
 async def driver_claim_stations(req:Request):
-    s=driver_auth(req);p=await req.json()
-    try: rid=int(p['daily_route_id']);start_id=int(p['start_delivery_id'])
-    except (KeyError,ValueError,TypeError): raise HTTPException(400,'請選擇路線與起始分館')
+    session=driver_auth(req);p=await req.json()
+    if not isinstance(p,dict):
+        raise HTTPException(400,'請選擇路線與起始分館')
+    day=driver_claim_day(p.get('service_date'))
+    future=day>today()
+    scope=p.get('scope','remaining')
+    if scope not in ('all','remaining'):
+        raise HTTPException(400,'請選擇接手範圍')
+    rid=p.get('daily_route_id');start_id=p.get('start_delivery_id')
+    if type(rid) is not int or (scope=='remaining' and type(start_id) is not int):
+        raise HTTPException(400,'請選擇路線與起始分館')
+    expected=p.get('expected_delivery_ids')
+    if future and (not isinstance(expected,list) or not expected or any(type(x) is not int for x in expected)
+                   or len(set(expected))!=len(expected)):
+        raise HTTPException(400,'請先核對預約站點')
     c=db()
     try:
         lock_schedule_writes(c)
-        dr=c.execute('SELECT * FROM daily_routes WHERE id=? AND service_date=?',(rid,today())).fetchone()
-        start=c.execute('SELECT x.id,b.stop_order FROM deliveries x JOIN branches b ON b.id=x.branch_id WHERE x.id=? AND x.daily_route_id=?',(start_id,rid)).fetchone()
-        if not dr or not start: raise HTTPException(404,'找不到今日路線或分館')
-        if dr['secretary_signed_at'] or is_report_locked(c,today()):
-            raise HTTPException(409,'路線已完成總館簽核或日報已鎖定')
-        if c.execute('SELECT 1 FROM route_segment_signatures WHERE daily_route_id=? AND driver_id=?',
-                     (rid,s['driver_id'])).fetchone():
+        dr=c.execute('SELECT dr.* FROM daily_routes dr JOIN routes r ON r.id=dr.route_id WHERE dr.id=? AND dr.service_date=? AND r.active=1',(rid,day)).fetchone()
+        start=c.execute('SELECT x.id,b.stop_order FROM deliveries x JOIN branches b ON b.id=x.branch_id WHERE x.id=? AND x.daily_route_id=?',(start_id,rid)).fetchone() if scope=='remaining' else None
+        if not dr or (scope=='remaining' and not start):
+            raise HTTPException(404,'找不到所選日期的路線或分館')
+        if not claim_route_open(c,dr):
+            raise HTTPException(409,'路線已簽核或日報已鎖定')
+        if c.execute('SELECT 1 FROM route_segment_signatures WHERE daily_route_id=? AND driver_id=?',(rid,session['driver_id'])).fetchone():
             raise HTTPException(409,'已簽署此路線，無法追加站點')
-        targets=c.execute(f"""SELECT x.*,COALESCE(a.driver_id,dr.driver_id) owner_id
+        targets=c.execute(f"""SELECT x.*,COALESCE(a.driver_id,dr.driver_id) owner_id,a.delivery_id assigned_delivery
           FROM deliveries x JOIN branches b ON b.id=x.branch_id
           JOIN daily_routes dr ON dr.id=x.daily_route_id
           LEFT JOIN delivery_driver_assignments a ON a.delivery_id=x.id
-          WHERE x.daily_route_id=? AND b.stop_order>=? AND x.status<>'VOID' AND {OPERATING_DELIVERY_SQL}
-          ORDER BY b.stop_order""",(rid,start['stop_order'])).fetchall()
-        if not targets: raise HTTPException(409,'沒有可接手站點')
-        # Skip completed/in-progress/already-claimed stops rather than rejecting
-        # an otherwise valid takeover of later, untouched stops.
-        changed=[]
-        for x in targets:
-            if x['owner_id']==s['driver_id']: continue
-            if x['status'] not in ('WAITING_SECRETARY','WAITING_DRIVER') or x['outbound_original'] is not None or x['branch_signed_at'] or x['driver_confirmed_at']:
+          WHERE x.daily_route_id=? AND x.status<>'VOID' AND {OPERATING_DELIVERY_SQL}
+            {"AND b.stop_order>=?" if scope=='remaining' else ""}
+          ORDER BY b.stop_order,x.id""",(rid,start['stop_order']) if scope=='remaining' else (rid,)).fetchall()
+        changed=[];blocked=[]
+        for row in targets:
+            if row['owner_id']==session['driver_id']:
                 continue
-            if c.execute('SELECT 1 FROM delivery_driver_assignments WHERE delivery_id=?',(x['id'],)).fetchone():
-                continue
-            changed.append(x)
-        if not changed: raise HTTPException(409,'所選起點之後沒有可接手的未開始站點；已完成、配送中或已指派支援司機的站點不可搶接')
+            if (row['owner_id'] is None or row['assigned_delivery'] is not None or not claim_stop_unstarted(row)):
+                blocked.append(row['id']);continue
+            changed.append(row)
+        if not changed:
+            raise HTTPException(409,'沒有可接手的未開始站點；已開始、完成或已指派站點不可搶接')
+        # Future reservations are exact: a conflicting station must not silently
+        # turn an entire route / suffix reservation into a partial assignment.
+        if future and (blocked or set(expected)!={row['id'] for row in changed}
+                       or (scope=='remaining' and start_id not in {row['id'] for row in changed})):
+            raise HTTPException(409,'預約範圍已有其他司機或站點狀態已變更，請重新選擇可接手範圍')
         stamp=now()
-        # Every reassignment uses the existing ownership and audit tables.
-        for x in changed:
+        for row in changed:
             cur=c.execute('INSERT INTO route_handoffs(service_date,daily_route_id,from_driver_id,to_driver_id,start_delivery_id,reason,note,created_by,created_at) VALUES(?,?,?,?,?,?,?,?,?)',
-              (today(),rid,x['owner_id'],s['driver_id'],x['id'],'DRIVER_SELF_CLAIM','司機自主接手',None,stamp))
-            c.execute('INSERT INTO delivery_driver_assignments(delivery_id,driver_id,assigned_at,handoff_id) VALUES(?,?,?,?)',
-              (x['id'],s['driver_id'],stamp,cur.lastrowid))
-            c.execute('UPDATE deliveries SET row_version=row_version+1 WHERE id=?',(x['id'],))
-            audit(c,'DRIVER',s['driver_id'],'DRIVER','SELF_CLAIM_STATION','DELIVERY',x['id'],
-              before={'driver_id':x['owner_id']},after={'driver_id':s['driver_id'],'route_id':rid})
+              (day,rid,row['owner_id'],session['driver_id'],row['id'],ADVANCE_CLAIM_REASON if future else 'DRIVER_SELF_CLAIM','司機提前預約' if future else '司機自主接手',None,stamp))
+            c.execute('INSERT INTO delivery_driver_assignments(delivery_id,driver_id,assigned_at,handoff_id) VALUES(?,?,?,?)',(row['id'],session['driver_id'],stamp,cur.lastrowid))
+            c.execute('UPDATE deliveries SET row_version=row_version+1 WHERE id=?',(row['id'],))
+            audit(c,'DRIVER',session['driver_id'],'DRIVER','ADVANCE_CLAIM_STATION' if future else 'SELF_CLAIM_STATION','DELIVERY',row['id'],
+              before={'driver_id':row['owner_id']},after={'driver_id':session['driver_id'],'route_id':rid,'service_date':day})
         c.commit()
     except Exception:
-        c.rollback();c.close();raise
-    c.close();await publish({'type':'route.handoff','id':rid})
-    return {'ok':True,'reassigned':len(changed)}
+        c.rollback();raise
+    finally:
+        c.close()
+    await publish({'type':'route.handoff','id':rid})
+    return {'ok':True,'reassigned':len(changed),'service_date':day,'reserved':future}
+
+
+def own_advance_claims(c,driver_id,rid=None):
+    return c.execute(f"""SELECT x.*,b.name branch_name,b.stop_order,r.code route_code,
+            dr.driver_id original_driver_id,h.id reservation_handoff_id
+        FROM delivery_driver_assignments a JOIN route_handoffs h ON h.id=a.handoff_id
+        JOIN deliveries x ON x.id=a.delivery_id JOIN daily_routes dr ON dr.id=x.daily_route_id
+        JOIN routes r ON r.id=dr.route_id JOIN branches b ON b.id=x.branch_id
+        WHERE a.driver_id=? AND h.to_driver_id=? AND h.reason=?
+          AND x.service_date>=? AND x.status<>'VOID' AND {OPERATING_DELIVERY_SQL}
+          {"AND dr.id=?" if rid is not None else ""}
+        ORDER BY x.service_date,r.code,b.stop_order,x.id""",
+        (driver_id,driver_id,ADVANCE_CLAIM_REASON,today(),rid) if rid is not None
+        else (driver_id,driver_id,ADVANCE_CLAIM_REASON,today())).fetchall()
+
+
+def advance_claim_cancelable(c,dr,rows):
+    return bool(rows and claim_route_open(c,dr)
+        and not c.execute('SELECT 1 FROM route_segment_signatures WHERE daily_route_id=?',(dr['id'],)).fetchone()
+        and all(claim_stop_unstarted(row) and row['original_driver_id'] is not None for row in rows))
+
+
+@app.get('/api/driver/claim-reservations')
+def driver_claim_reservations(req:Request):
+    session=driver_auth(req);c=db()
+    try:
+        groups={}
+        for row in own_advance_claims(c,session['driver_id']):
+            groups.setdefault(row['daily_route_id'],[]).append(row)
+        reservations=[]
+        for rid,rows in groups.items():
+            dr=c.execute('SELECT * FROM daily_routes WHERE id=?',(rid,)).fetchone()
+            reservations.append({'daily_route_id':rid,'service_date':dr['service_date'],'route_code':rows[0]['route_code'],
+                'stops':[{'id':row['id'],'name':row['branch_name']} for row in rows],
+                'can_cancel':advance_claim_cancelable(c,dr,rows)})
+        return JSONResponse({'today':today(),'max_date':(date.fromisoformat(today())+timedelta(days=DRIVER_RESERVATION_DAYS)).isoformat(),
+            'reservations':reservations},headers=DRIVER_PAGE_HEADERS)
+    finally:
+        c.close()
+
+
+@app.post('/api/driver/claim-reservations/{rid}/cancel')
+async def cancel_driver_claim_reservation(rid:int,req:Request):
+    session=driver_auth(req);p=await req.json()
+    expected=p.get('delivery_ids') if isinstance(p,dict) else None
+    if not isinstance(expected,list) or not expected or any(type(x) is not int for x in expected) or len(set(expected))!=len(expected):
+        raise HTTPException(400,'請先核對取消範圍')
+    c=db()
+    try:
+        lock_schedule_writes(c)
+        dr=c.execute('SELECT * FROM daily_routes WHERE id=?',(rid,)).fetchone()
+        rows=own_advance_claims(c,session['driver_id'],rid)
+        if not dr or not rows:
+            raise HTTPException(404,'找不到本人有效預約')
+        if set(expected)!={row['id'] for row in rows} or not advance_claim_cancelable(c,dr,rows):
+            raise HTTPException(409,'預約站點已變更或作業已開始，請重新載入或請總館調度')
+        stamp=now()
+        for row in rows:
+            c.execute('DELETE FROM delivery_driver_assignments WHERE delivery_id=? AND driver_id=? AND handoff_id=?',
+                      (row['id'],session['driver_id'],row['reservation_handoff_id']))
+            c.execute('INSERT INTO route_handoffs(service_date,daily_route_id,from_driver_id,to_driver_id,start_delivery_id,reason,note,created_by,created_at) VALUES(?,?,?,?,?,?,?,?,?)',
+                      (dr['service_date'],rid,session['driver_id'],row['original_driver_id'],row['id'],'DRIVER_ADVANCE_CANCEL','司機取消提前預約',None,stamp))
+            c.execute('UPDATE deliveries SET row_version=row_version+1 WHERE id=?',(row['id'],))
+            audit(c,'DRIVER',session['driver_id'],'DRIVER','ADVANCE_CANCEL_STATION','DELIVERY',row['id'],
+                  before={'driver_id':session['driver_id']},after={'driver_id':row['original_driver_id'],'route_id':rid,'service_date':dr['service_date']})
+        c.commit()
+    except Exception:
+        c.rollback();raise
+    finally:
+        c.close()
+    await publish({'type':'route.handoff','id':rid})
+    return {'ok':True,'cancelled':len(rows)}
+
 
 @app.get('/api/driver/handoff-notices')
 def driver_handoff_notices(req:Request):
