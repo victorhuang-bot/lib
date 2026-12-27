@@ -4,7 +4,8 @@ driverWorkNav.setAttribute('aria-label','配送日期');
 driverWorkNav.innerHTML=`<button type="button" class="btn alt" aria-pressed="true" data-driver-view="today">今日配送 <span data-driver-date="today"></span></button>
   <button type="button" class="btn alt" aria-pressed="false" data-driver-view="tomorrow">填寫明日數量 <span data-driver-date="tomorrow"></span></button>
   <button type="button" class="btn alt" aria-pressed="false" data-driver-view="history">歷史配送紀錄</button>
-  <button type="button" class="btn alt" aria-pressed="false" data-driver-view="history-sign">歷史待補簽</button>`;
+  <button type="button" class="btn alt" aria-pressed="false" data-driver-view="history-sign">歷史待補簽</button>
+  <button type="button" class="btn alt" aria-pressed="false" data-driver-view="history-work">歷史待處理 <span id="historyWorkCount"></span></button>`;
 document.getElementById('routeSwitcher').before(driverWorkNav);
 let tomorrowLoading=false;
 function refreshDriverNavDates(){
@@ -27,7 +28,14 @@ driverWorkNav.addEventListener('click',async event=>{
       !confirm('明日清單有尚未儲存的箱數。確定離開或重新載入？'))return;
   if(document.body.dataset.driverView==='history-sign'&&historySignDirty()&&
       !confirm('尚有未送出的歷史簽名，確定離開或重新載入？'))return;
+  const oldView=document.body.dataset.driverView||'today';
+  if(['today','history-work'].includes(oldView)&&view!==oldView&&
+      (routeSigns.querySelector('canvas[data-dirty="1"]')||todayDeliveries.some(row=>['o','i'].some(prefix=>{
+        const field=document.getElementById(prefix+row.id);
+        return field&&field.value!==String((prefix==='o'?row.outbound_final:row.inbound_final)??'');
+      })))&&!confirm('配送頁有尚未儲存的箱數或簽名，確定離開？'))return;
   document.body.dataset.driverView=view;
+  document.getElementById('driverTitle').textContent=({'today':'今日配送','tomorrow':'填寫明日數量','history':'歷史配送紀錄','history-sign':'歷史待補簽','history-work':'歷史待處理'})[view];
   for(const entry of driverWorkNav.querySelectorAll('button')){
     entry.setAttribute('aria-pressed',String(entry===button));
   }
@@ -36,7 +44,11 @@ driverWorkNav.addEventListener('click',async event=>{
     return;
   }
   if(view==='history-sign'){await loadHistorySigns();return;}
-  if(view==='today'||tomorrowLoading)return;
+  if(view==='today'||view==='history-work'){
+    if(oldView!==view){selectedRoute=null;taskFilter='all';routeSigns.replaceChildren();await load()}
+    return;
+  }
+  if(tomorrowLoading)return;
   const panel=document.getElementById('tomorrowPrefill');
   // Always refresh target date when opening prefill.
   tomorrowLoading=true;
@@ -59,6 +71,7 @@ new MutationObserver(()=>{
   document.body.dataset.driverView='today';
   historyRequest++;
   historySignRequest++;
+  document.getElementById('historyWorkCount').textContent='';
   const signs=document.getElementById("driverHistorySigns");
   signs.classList.add("hidden");signs.replaceChildren();
   historyMonth=null;
@@ -91,7 +104,7 @@ async function loadDriverHistory(month=historyMonth){
       <select id="driverHistoryMonth">${data.months.map(m=>`<option value="${escapeText(m)}" ${m===data.month?'selected':''}>${escapeText(m.slice(0,4))} 年 ${Number(m.slice(5))} 月</option>`).join('')}</select>
       <button type="button" class="btn alt big history-refresh">更新紀錄</button>
       <p role="status">共 ${data.total} 筆本人配送紀錄（含跨線支援）。</p>
-      <p>此處僅供查詢；補簽請至「歷史待補簽」，需確認的更正請回「今日配送」。</p></div>
+      <p>此處僅供查詢；補簽請至「歷史待補簽」，歷史更正請至「歷史待處理」，今日更正仍在「今日配送」。</p></div>
       ${data.records.length?data.records.map(d=>`<details class="card driver-completed-stop driver-history-stop">
         ${driverStopSummary(d)}
         ${d.is_support?'<p>跨線支援</p>':''}
@@ -156,4 +169,10 @@ async function loadHistorySigns(){
     panel.innerHTML='<p role="status">無法載入歷史待補簽：'+escapeText(e.message)+'</p><button class="btn big" type="button">重新載入</button>';
     panel.querySelector('button').onclick=()=>loadHistorySigns();
   }
+}
+
+function refreshHistoryWorkCount(){
+  const count=todayDeliveries.filter(row=>row.historical&&row.status!=='STOP_COMPLETED').length;
+  const routeCount=todayRoutes.filter(row=>row.historical&&!row.segment_signed_at).length;
+  document.getElementById('historyWorkCount').textContent=count||routeCount?'（有待辦）':'';
 }

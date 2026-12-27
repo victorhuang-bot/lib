@@ -13,6 +13,96 @@ class EmergencyDispatchCases:
             'mode':'selected','driver_id':2,'reason':'故障','versions':versions
         } | changes, token)
 
+    def prepare_reservation(self):
+        day=(date.fromisoformat(main.today())+timedelta(days=2)).isoformat()
+        did,rid,_=self.prepare_stop(day)
+        with self.connection() as c:
+            c.execute("UPDATE branches SET active=1,stop_order=1 WHERE id=1")
+            c.execute("UPDATE branches SET active=1,stop_order=2 WHERE id=2")
+            c.execute("""UPDATE deliveries SET status='WAITING_DRIVER',outbound_original=NULL,
+                outbound_final=NULL,inbound_final=NULL WHERE id=?""",(did,))
+            second=c.execute("""INSERT INTO deliveries(service_date,daily_route_id,branch_id,status,document_final)
+                VALUES(?,?,2,'WAITING_SECRETARY',10)""",(day,rid)).lastrowid
+            c.execute("INSERT INTO drivers(id,name,active) VALUES(987,'預約競爭司機',1)")
+            c.execute('INSERT INTO driver_sessions(token_hash,driver_id,expires_at) VALUES(?,?,?)',
+                      (main.thash('driver-3'),987,main.future_iso(hours=1)))
+        return day,rid,did,second
+
+    def reserve(self,day,rid,ids,token='driver-2',scope='all'):
+        return self.post('/api/driver/claim-stations',{'service_date':day,'daily_route_id':rid,
+            'start_delivery_id':ids[0],'scope':scope,'expected_delivery_ids':ids},token)
+
+    def reservations(self,token='driver-2'):
+        return self.ok(self.client.get('/api/driver/claim-reservations',headers=self.auth(token)))['reservations']
+
+    def cancel_reservation(self,rid,ids,token='driver-2'):
+        return self.post(f'/api/driver/claim-reservations/{rid}/cancel',{'delivery_ids':ids},token)
+
+    def test_advance_claim_cancel_and_date_isolation(self):
+        day,rid,did,second=self.prepare_reservation()
+        self.assertEqual(self.client.get('/api/driver/claim-options',headers=self.auth('branch-one')).status_code,401)
+        for bad in ('bad',(date.fromisoformat(main.today())-timedelta(days=1)).isoformat(),
+                    (date.fromisoformat(main.today())+timedelta(days=15)).isoformat()):
+            self.assertEqual(self.client.get('/api/driver/claim-options',params={'service_date':bad},headers=self.auth('driver-2')).status_code,400)
+            self.assertEqual(self.reserve(bad,rid,[did,second]).status_code,400)
+        options=self.ok(self.client.get('/api/driver/claim-options',params={'service_date':day},headers=self.auth('driver-2')))
+        self.assertEqual([row['delivery_id'] for row in options],[did,second])
+        self.assertEqual(self.reserve(day,rid,[second]).status_code,409)
+        result=self.ok(self.reserve(day,rid,[did,second]))
+        self.assertTrue(result['reserved'])
+        self.assertEqual(result['reassigned'],2)
+        self.assertEqual(self.reserve(day,rid,[did,second],'driver-3').status_code,409)
+        self.assertEqual(self.reservations('driver-3'),[])
+        self.assertEqual(self.cancel_reservation(rid,[did,second],'driver-3').status_code,404)
+        self.assertEqual(self.cancel_reservation(rid,[did]).status_code,409)
+        reservation=self.reservations()[0]
+        self.assertEqual(reservation['service_date'],day)
+        self.assertTrue(reservation['can_cancel'])
+        self.assertEqual({x['id'] for x in reservation['stops']},{did,second})
+        self.assertNotIn(did,[r['id'] for r in self.ok(self.client.get('/api/driver/today',headers=self.auth('driver-2')))])
+        with patch.object(main,'today',return_value=day):
+            mine=self.ok(self.client.get('/api/driver/today',headers=self.auth('driver-2')))
+            self.assertEqual({x['id'] for x in mine},{did,second})
+            self.assertTrue(all(x['is_support'] and not x['historical'] for x in mine))
+        self.ok(self.cancel_reservation(rid,[did,second]))
+        self.assertEqual(self.reservations(),[])
+        with self.connection() as c:
+            self.assertEqual(c.execute('SELECT driver_id FROM daily_routes WHERE id=?',(rid,)).fetchone()['driver_id'],1)
+            self.assertFalse(c.execute('SELECT 1 FROM delivery_driver_assignments WHERE delivery_id IN (?,?)',(did,second)).fetchone())
+            self.assertEqual(c.execute("SELECT COUNT(*) n FROM route_handoffs WHERE daily_route_id=? AND reason='DRIVER_ADVANCE_CANCEL'",(rid,)).fetchone()['n'],2)
+        self.assertEqual(self.row(second)['document_final'],10)
+
+    def test_advance_claim_conflict_and_started_cancel(self):
+        day,rid,did,second=self.prepare_reservation()
+        # The schedule lock serializes competing claims on an identical preview.
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            responses=list(executor.map(lambda token:self.reserve(day,rid,[did,second],token).status_code,('driver-2','driver-3')))
+        self.assertEqual(sorted(responses),[200,409])
+        winner='driver-2' if responses[0]==200 else 'driver-3'
+        self.assertEqual(self.reservations(winner)[0]['can_cancel'],True)
+        with self.connection() as c:
+            c.execute('UPDATE deliveries SET outbound_original=0,outbound_final=0 WHERE id=?',(did,))
+        self.assertFalse(self.reservations(winner)[0]['can_cancel'])
+        self.assertEqual(self.cancel_reservation(rid,[did,second],winner).status_code,409)
+        self.assertEqual(len(self.reservations(winner)[0]['stops']),2)
+
+    def test_today_self_claim_legacy_payload_remains_supported(self):
+        day,rid,did,second=self.prepare_reservation()
+        with patch.object(main,'today',return_value=day):
+            response=self.ok(self.post('/api/driver/claim-stations',{'daily_route_id':rid,'start_delivery_id':did},'driver-2'))
+            self.assertEqual(response['reassigned'],2)
+            self.assertFalse(response['reserved'])
+            self.assertEqual(self.reservations(),[])
+            self.assertEqual({r['id'] for r in self.ok(self.client.get('/api/driver/today',headers=self.auth('driver-2')))},{did,second})
+    def test_partial_advance_claim_then_full_route_conflict(self):
+        day,rid,did,second=self.prepare_reservation()
+        self.ok(self.reserve(day,rid,[second],scope='remaining'))
+        self.assertEqual(self.reserve(day,rid,[did],'driver-3').status_code,409)
+        with self.connection() as c:
+            c.execute("INSERT INTO daily_reports(service_date,status) VALUES(?,'LOCKED')",(day,))
+        self.assertEqual(self.cancel_reservation(rid,[second]).status_code,409)
+        self.assertEqual(self.ok(self.client.get('/api/driver/claim-options',params={'service_date':day},headers=self.auth('driver-3'))),[])
+
     def test_started_handoff_segment_and_cross_day_correction(self):
         did, rid, signer = self.prepare_stop()
         before = self.row(did)
@@ -44,6 +134,7 @@ class EmergencyDispatchCases:
             rows=self.ok(self.client.get('/api/driver/today',headers=self.auth('driver-2')))
             stop=next(row for row in rows if row['id']==did)
             self.assertTrue(stop['is_support'])
+            self.assertTrue(stop['historical'])
             self.ok(self.confirm(did,stop['document_correction']['id'],'driver-2'))
         self.assertEqual(self.row(did)['inbound_final'],9)
 
