@@ -65,3 +65,9 @@ body[data-driver-view="history"] :is(#routeSwitcher,#list,#routeSigns,#tomorrowP
 #driverHistory select { width:100%; min-height:52px; font-size:1.25rem; }
 #driverHistory .history-refresh { margin:.75rem 0; }
 #driverHistory [role="status"] { font-size:1.125rem; }
+
+body:not([data-driver-view="history-sign"]) #driverHistorySigns,
+body[data-driver-view="history-sign"] :is(#routeSwitcher,#list,#routeSigns,#tomorrowPrefill) { display:none; }
+#driverWorkNav button[data-driver-view="history-sign"] { background:#77500f;color:white;font-size:1.125rem;font-weight:800; }
+#driverHistorySigns .history-sign-route button { margin-top:.5rem; }
+#driverHistorySigns .history-sign-route p { font-size:1.25rem; }

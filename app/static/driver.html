@@ -1,4 +1,4 @@
-<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" type="image/png" href="/static/moving-match-favicon.png"><title>司機工作頁</title><link rel="stylesheet" href="/static/style.css"><link rel="stylesheet" href="/static/route-identity.css"><link rel="stylesheet" href="/static/delivery-quantities.css"><link rel="stylesheet" href="/static/driver-workspace.css?v=history1"><style>
+<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" type="image/png" href="/static/moving-match-favicon.png"><title>司機工作頁</title><link rel="stylesheet" href="/static/style.css"><link rel="stylesheet" href="/static/route-identity.css"><link rel="stylesheet" href="/static/delivery-quantities.css"><link rel="stylesheet" href="/static/driver-workspace.css?v=history2"><style>
 .driver-mobile-summary{display:none}
 @media(max-width:700px){
 .driver-desktop-summary{display:none}
@@ -51,7 +51,7 @@
 </div>
 <button id="driverLogout" class="btn alt hidden" type="button">登出</button>
 <div id="routeSwitcher" class="hidden" style="margin:12px 0"></div>
-<div id="list" class="hidden"></div><div id="tomorrowPrefill" class="hidden"></div><div id="routeSigns" class="hidden"></div><section id="driverHistory" class="hidden" aria-label="歷史配送紀錄"></section><div id="msg"></div></div></main><script src="/static/common.js"></script><script src="/static/route-identity.js"></script><script src="/static/delivery-quantities.js"></script><script src="/static/driver-workspace.js?v=history1" defer></script><script>
+<div id="list" class="hidden"></div><div id="tomorrowPrefill" class="hidden"></div><div id="routeSigns" class="hidden"></div><section id="driverHistory" class="hidden" aria-label="歷史配送紀錄"></section><section id="driverHistorySigns" class="hidden" aria-label="歷史待補簽"></section><div id="msg"></div></div></main><script src="/static/common.js"></script><script src="/static/route-identity.js"></script><script src="/static/delivery-quantities.js"></script><script src="/static/driver-workspace.js?v=history2" defer></script><script>
 function fmtDateTime(v){
   if(v===null||v===undefined||v==='') return '—';
   const s=String(v).trim();
@@ -88,7 +88,7 @@ function showDriverLogin(message=''){
   document.getElementById('driverTitle').textContent='司機登入';
   unlock.classList.remove('hidden');
   driverLogout.classList.add('hidden');
-  for(const id of ['routeSwitcher','list','tomorrowPrefill','routeSigns','driverHistory']){
+  for(const id of ['routeSwitcher','list','tomorrowPrefill','routeSigns','driverHistory','driverHistorySigns']){
     const el=document.getElementById(id);
     el.classList.add('hidden');
     el.replaceChildren();
@@ -245,7 +245,7 @@ async function load(){
 // preparing tomorrow. Never replace unsaved input or a hand-written signature.
 function driverCanAutoSync(){
   if(document.hidden||!unlock.classList.contains('hidden')||driverWrites||driverLoads||
-      ['tomorrow','history'].includes(document.body.dataset.driverView)||document.getElementById('claimPicker'))return false;
+      ['tomorrow','history','history-sign'].includes(document.body.dataset.driverView)||document.getElementById('claimPicker'))return false;
   if(document.activeElement?.matches('input,textarea,canvas,select'))return false;
   if(routeSigns.querySelector('canvas[data-dirty="1"]'))return false;
   return todayDeliveries.every(row=>['o','i'].every(prefix=>{
@@ -535,7 +535,7 @@ function driverGrandSummaryCard(summaries){
   }
   return `<div class="card"><h2>今日負責路線合計</h2><p class="muted">已完成運送 ${completed}/${total} 站；四項數量分別加總。未填欄位不視為零，補簽及更正後重新整理即可取得最新合計。</p><div class="driver-desktop-summary" style="overflow:auto"><table><thead><tr><th>範圍</th><th>公文－總館送出</th><th>公文－分館送出</th><th>圖書－倉庫送出（箱）</th><th>圖書－分館送出（箱）</th></tr></thead><tbody>${driverTotalsRow(t,'目前已填合計')}</tbody></table></div><div class="driver-mobile-summary">${driverQuantityCards(t,'目前已填合計')}</div></div>`;
 }
-function routeSummaryCard(sm,signed,canSign,progress){
+function routeSummaryCard(sm,signed,canSign,progress,prefix="rs"){
   const r=sm.route,t=sm.totals;
   const late=sm.stops.filter(x=>x.status==='LATE_BRANCH_PENDING').length;
   const rows=sm.stops.map(x=>{
@@ -549,12 +549,12 @@ function routeSummaryCard(sm,signed,canSign,progress){
   const sign=signed?
     `<div class="ok">已完成本人區段簽名 ${progress?.segment_signed_at?fmtDateTime(progress.segment_signed_at):''}</div>`:
     canSign?
-    `<p class="notice">請核對本區段的配送資料後簽名。</p><canvas id="rs${r.id}" width="650" height="190" style="width:100%;border:2px dashed #b8c0cc;border-radius:12px;touch-action:none"></canvas><button class="btn alt big" onclick="clearRouteSig(${r.id})">清除簽名</button><button class="btn big" style="margin-top:8px" onclick="signRoute(${r.id})">確認運送並簽署本人站點</button>`:
-    '<div class="notice">您負責的站點尚未全部完成運送。</div>';
+    `<p class="notice">請核對本區段的配送資料後簽名。</p><canvas id="${prefix}${r.id}" width="650" height="190" style="width:100%;border:2px dashed #b8c0cc;border-radius:12px;touch-action:none"></canvas><button class="btn alt big" onclick="clearRouteSig(${r.id},'${prefix}')">清除簽名</button><button class="btn big" style="margin-top:8px" onclick="signRoute(${r.id},'${prefix}')">確認運送並簽署本人站點</button>`:
+    '<div class="notice">'+escapeText(progress?.blocked_reason||'您負責的站點尚未全部完成運送。')+'</div>';
   return `<div class="card"><h2>${routeIdentity(r.code)} ${progress?.historical?escapeText(r.service_date)+' 歷史路線':'今日路線總表'}</h2>${status}${warning}<div class="driver-desktop-summary" style="overflow:auto"><table><thead><tr><th>分館</th><th>公文－總館送出</th><th>公文－分館送出</th><th>圖書－倉庫送出（箱）</th><th>圖書－分館送出（箱）</th></tr></thead><tbody>${rows}${driverTotalsRow(t,'本線已填合計')}</tbody></table></div><div class="driver-mobile-summary">${sm.stops.map(x=>driverQuantityCards({document:x.document_final,document_return:x.document_return_final,outbound:x.outbound_final,inbound:x.inbound_final},x.branch_name)).join('')}${driverQuantityCards(t,'本線已填合計')}</div>${sign}</div>`;
 }
-function setupRouteCanvas(id){const c=document.getElementById('rs'+id);if(!c||c.dataset.ready)return;c.dataset.ready='1';const ctx=c.getContext('2d');ctx.lineWidth=3;ctx.lineCap='round';let on=false;const pos=e=>{const r=c.getBoundingClientRect(),t=e.touches?e.touches[0]:e;return [(t.clientX-r.left)*c.width/r.width,(t.clientY-r.top)*c.height/r.height]};const st=e=>{on=true;c.dataset.dirty='1';let [x,y]=pos(e);ctx.beginPath();ctx.moveTo(x,y);e.preventDefault()};const mv=e=>{if(!on)return;let [x,y]=pos(e);ctx.lineTo(x,y);ctx.stroke();e.preventDefault()};const en=e=>{on=false};c.addEventListener('mousedown',st);c.addEventListener('mousemove',mv);window.addEventListener('mouseup',en);c.addEventListener('touchstart',st,{passive:false});c.addEventListener('touchmove',mv,{passive:false});c.addEventListener('touchend',en,{passive:false})}
-function clearRouteSig(id){const c=document.getElementById('rs'+id);c.getContext('2d').clearRect(0,0,c.width,c.height);c.dataset.dirty=''}
-async function signRoute(id){const c=document.getElementById('rs'+id);if(!c||c.dataset.dirty!=='1'){alert('請先完成路線簽名');return}if(!confirm('確認本人負責的站點均已完成運送並簽名？'))return;try{await dapi('/api/driver/routes/'+id+'/segment-sign',{method:'POST',body:JSON.stringify({signature:c.toDataURL('image/png')})});alert('本人區段簽名完成，系統會彙整同線其他司機簽名。');load()}catch(e){alert(e.message)}}
+function setupRouteCanvas(id,prefix='rs'){const c=document.getElementById(prefix+id);if(!c||c.dataset.ready)return;c.dataset.ready='1';const ctx=c.getContext('2d');ctx.lineWidth=3;ctx.lineCap='round';let on=false;const pos=e=>{const r=c.getBoundingClientRect(),t=e.touches?e.touches[0]:e;return [(t.clientX-r.left)*c.width/r.width,(t.clientY-r.top)*c.height/r.height]};const st=e=>{on=true;c.dataset.dirty='1';let [x,y]=pos(e);ctx.beginPath();ctx.moveTo(x,y);e.preventDefault()};const mv=e=>{if(!on)return;let [x,y]=pos(e);ctx.lineTo(x,y);ctx.stroke();e.preventDefault()};const en=e=>{on=false};c.addEventListener('mousedown',st);c.addEventListener('mousemove',mv);window.addEventListener('mouseup',en);c.addEventListener('touchstart',st,{passive:false});c.addEventListener('touchmove',mv,{passive:false});c.addEventListener('touchend',en,{passive:false})}
+function clearRouteSig(id,prefix='rs'){const c=document.getElementById(prefix+id);c.getContext('2d').clearRect(0,0,c.width,c.height);c.dataset.dirty=''}
+async function signRoute(id,prefix='rs'){const c=document.getElementById(prefix+id);if(!c||c.dataset.dirty!=='1'){alert('請先完成路線簽名');return}if(!confirm('確認本人負責的站點均已完成運送並簽名？'))return;try{await dapi('/api/driver/routes/'+id+'/segment-sign',{method:'POST',body:JSON.stringify({signature:c.toDataURL('image/png')})});alert('本人區段簽名完成，系統會彙整同線其他司機簽名。');c.dataset.dirty='';if(prefix==='hrs'){await loadHistorySigns();}await load()}catch(e){alert(e.message)}}
 resumeDriverSession();
 </script></body></html>

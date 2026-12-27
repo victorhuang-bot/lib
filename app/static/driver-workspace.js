@@ -3,7 +3,8 @@ driverWorkNav.id='driverWorkNav';
 driverWorkNav.setAttribute('aria-label','配送日期');
 driverWorkNav.innerHTML=`<button type="button" class="btn alt" aria-pressed="true" data-driver-view="today">今日配送 <span data-driver-date="today"></span></button>
   <button type="button" class="btn alt" aria-pressed="false" data-driver-view="tomorrow">填寫明日數量 <span data-driver-date="tomorrow"></span></button>
-  <button type="button" class="btn alt" aria-pressed="false" data-driver-view="history">歷史配送紀錄</button>`;
+  <button type="button" class="btn alt" aria-pressed="false" data-driver-view="history">歷史配送紀錄</button>
+  <button type="button" class="btn alt" aria-pressed="false" data-driver-view="history-sign">歷史待補簽</button>`;
 document.getElementById('routeSwitcher').before(driverWorkNav);
 let tomorrowLoading=false;
 function refreshDriverNavDates(){
@@ -24,6 +25,8 @@ driverWorkNav.addEventListener('click',async event=>{
   // A second click or leaving this view must not silently discard unsubmitted rows.
   if(document.body.dataset.driverView==='tomorrow'&&hasUnsavedTomorrowQty()&&
       !confirm('明日清單有尚未儲存的箱數。確定離開或重新載入？'))return;
+  if(document.body.dataset.driverView==='history-sign'&&historySignDirty()&&
+      !confirm('尚有未送出的歷史簽名，確定離開或重新載入？'))return;
   document.body.dataset.driverView=view;
   for(const entry of driverWorkNav.querySelectorAll('button')){
     entry.setAttribute('aria-pressed',String(entry===button));
@@ -32,6 +35,7 @@ driverWorkNav.addEventListener('click',async event=>{
     await loadDriverHistory();
     return;
   }
+  if(view==='history-sign'){await loadHistorySigns();return;}
   if(view==='today'||tomorrowLoading)return;
   const panel=document.getElementById('tomorrowPrefill');
   // Always refresh target date when opening prefill.
@@ -54,6 +58,9 @@ new MutationObserver(()=>{
   if(driverUnlock.classList.contains('hidden'))return;
   document.body.dataset.driverView='today';
   historyRequest++;
+  historySignRequest++;
+  const signs=document.getElementById("driverHistorySigns");
+  signs.classList.add("hidden");signs.replaceChildren();
   historyMonth=null;
   const history=document.getElementById('driverHistory');
   history.classList.add('hidden');
@@ -84,7 +91,7 @@ async function loadDriverHistory(month=historyMonth){
       <select id="driverHistoryMonth">${data.months.map(m=>`<option value="${escapeText(m)}" ${m===data.month?'selected':''}>${escapeText(m.slice(0,4))} 年 ${Number(m.slice(5))} 月</option>`).join('')}</select>
       <button type="button" class="btn alt big history-refresh">更新紀錄</button>
       <p role="status">共 ${data.total} 筆本人配送紀錄（含跨線支援）。</p>
-      <p>此處僅供查詢；需確認的更正請回「今日配送」。</p></div>
+      <p>此處僅供查詢；補簽請至「歷史待補簽」，需確認的更正請回「今日配送」。</p></div>
       ${data.records.length?data.records.map(d=>`<details class="card driver-completed-stop driver-history-stop">
         ${driverStopSummary(d)}
         ${d.is_support?'<p>跨線支援</p>':''}
@@ -101,5 +108,52 @@ async function loadDriverHistory(month=historyMonth){
     if(!stillCurrent())return;
     panel.innerHTML='<div class="notice" role="status">無法載入歷史紀錄：'+escapeText(e.message)+'</div><button class="btn big" type="button">重新載入</button>';
     panel.querySelector('button').addEventListener('click',()=>{historyMonth=null;loadDriverHistory()});
+  }
+}
+
+let historySignRequest=0;
+function historySignDirty(){
+  return !!document.querySelector('#driverHistorySigns canvas[data-dirty="1"]');
+}
+async function loadHistorySigns(){
+  const panel=document.getElementById('driverHistorySigns');
+  const request=++historySignRequest;
+  const current=()=>request===historySignRequest&&driverUnlock.classList.contains('hidden')&&document.body.dataset.driverView==='history-sign';
+  panel.classList.remove('hidden');
+  panel.innerHTML='<p role="status">載入歷史待補簽…</p>';
+  try{
+    const data=await dapi('/api/driver/routes/history-pending');
+    if(!current())return;
+    panel.innerHTML=`<div class="card"><h2>歷史待補簽</h2><p>最近 12 個月本人尚未簽名的配送路線。</p>
+      <button type="button" class="btn alt big history-sign-refresh">更新紀錄</button></div>
+      ${data.routes.length?data.routes.map(r=>`<div class="card history-sign-route">
+        <div class="driver-stop-heading">${routeIdentity(r.code)}</div>
+        <div class="driver-stop-date">${escapeText(r.service_date)}</div>
+        <div class="driver-stop-status" data-status="${r.blocked_reason?'pending':'done'}">${escapeText(r.blocked_reason||'待司機補簽')}</div>
+        <p>完成運送 ${r.completed}/${r.total} 站</p>
+        <button type="button" class="btn big" data-history-route="${r.id}">核對箱數${r.blocked_reason?'':'並補簽'}</button>
+      </div>`).join(''):'<p role="status">沒有歷史待補簽路線。</p>'}
+      <div id="historySignDetail"></div>`;
+    const refresh=()=>{if(!historySignDirty()||confirm('尚有未送出的簽名，確定重新載入？'))loadHistorySigns()};
+    panel.querySelector('.history-sign-refresh').onclick=refresh;
+    panel.querySelectorAll('[data-history-route]').forEach(button=>button.onclick=async()=>{
+      if(historySignDirty()&&!confirm('尚有未送出的簽名，確定改看其他路線？'))return;
+      const r=data.routes.find(row=>String(row.id)===button.dataset.historyRoute);
+      const detail=document.getElementById('historySignDetail');
+      const selection=++historySignRequest;
+      const selected=()=>selection===historySignRequest&&detail.isConnected&&driverUnlock.classList.contains('hidden')&&document.body.dataset.driverView==='history-sign';
+      detail.innerHTML='<p role="status">載入路線箱數…</p>';
+      try{
+        const sm=await dapi('/api/driver/routes/'+r.id+'/summary');
+        if(!selected())return;
+        detail.innerHTML=routeSummaryCard(sm,false,!r.blocked_reason,r,'hrs');
+        if(!r.blocked_reason)setupRouteCanvas(r.id,'hrs');
+        detail.scrollIntoView({block:'start'});
+      }catch(e){if(selected())detail.textContent='無法載入路線：'+e.message}
+    });
+  }catch(e){
+    if(!current())return;
+    panel.innerHTML='<p role="status">無法載入歷史待補簽：'+escapeText(e.message)+'</p><button class="btn big" type="button">重新載入</button>';
+    panel.querySelector('button').onclick=()=>loadHistorySigns();
   }
 }
