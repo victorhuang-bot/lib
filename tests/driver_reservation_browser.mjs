@@ -44,7 +44,7 @@ try{
   assert.equal(await page.getByText('今日甲館').count(),0);
   assert.equal(await page.locator('#routeSwitcher [data-route="3"]').count(),1);
   await page.getByRole('button',{name:/今日配送/}).click();
-  await page.getByRole('button',{name:'自主接手／預約'}).click();
+  await page.locator('#o1').fill('7');\n  await page.getByRole('button',{name:'自主接手／預約'}).click();
   const dialog=page.getByRole('dialog',{name:'自主接手與預約'});
   await dialog.locator('#claimDate').fill(future);
   await dialog.getByRole('button',{name:'選擇路線'}).click();
@@ -56,7 +56,7 @@ try{
   await dialog.getByRole('button',{name:'取消預約'}).click();
   await dialog.getByText('目前沒有本人預約。').waitFor();
   assert.equal(reserved,false);
-  await dialog.getByRole('button',{name:'關閉'}).click();
+  await dialog.getByRole('button',{name:'關閉'}).click();\n  assert.equal(await page.locator('#o1').inputValue(),'7','Future reservation must not discard unsaved today quantities');
   assert.deepEqual(errors,[]);
   await page.close();console.log(width+'px reservation and history view PASS');
  }
