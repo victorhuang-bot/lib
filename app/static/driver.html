@@ -218,7 +218,7 @@ async function showClaimPicker(){
       if(r.can_cancel)box.append(button('取消預約',()=>request(async()=>{
         if(!confirm('確定取消 '+r.service_date+' 第 '+r.route_code+' 線的 '+r.stops.length+' 站預約，交還原司機？'))return;
         await dapi('/api/driver/claim-reservations/'+r.daily_route_id+'/cancel',{method:'POST',body:JSON.stringify({delivery_ids:r.stops.map(x=>x.id)})});
-        alert('預約已取消');await home();await load();
+        alert('預約已取消');await home();if(r.service_date===data.today)await load();
       }),'#B42332'));
       else{const p=document.createElement('p');p.textContent='作業已開始或日報已鎖定，請由總館調度。';box.append(p)}
       dialog.append(box);
@@ -253,7 +253,7 @@ async function showClaimPicker(){
     dialog.append(button(future?'確認預約接手':'確認接手',()=>request(async()=>{
       const result=await dapi('/api/driver/claim-stations',{method:'POST',body:JSON.stringify({service_date:day,scope,daily_route_id:chosen[0].daily_route_id,start_delivery_id:chosen[0].delivery_id,expected_delivery_ids:chosen.map(x=>x.delivery_id)})});
       alert((future?'預約成功 ':'成功接手 ')+result.reassigned+' 站');
-      if(future){await home();await load()}
+      if(future){await home()}
       else {dialog.close();selectedRoute=code;taskFilter='all';await load()}
     }),colors[code]||'#344054'),button('返回接手範圍',()=>chooseScope(code),'#475467'),button('取消',close,'#475467'));
   }
