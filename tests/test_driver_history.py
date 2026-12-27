@@ -65,7 +65,7 @@ class DriverHistoryTests(unittest.TestCase):
             self.assertEqual(before,[tuple(r) for r in c.execute('SELECT * FROM deliveries ORDER BY id')])
 
     @patch.object(main,'today',return_value='2026-12-18')
-    def test_historical_route_signing_and_blockers(self):
+    def test_historical_route_signing_and_blockers(self,_):
         with self.connection() as c:
             c.execute("INSERT INTO drivers(id,name,active) VALUES(2,'支援',1) ON CONFLICT(id) DO UPDATE SET active=1")
             for driver in (1,2):
