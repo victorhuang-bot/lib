@@ -2213,6 +2213,38 @@ def driver_routes_today(req:Request):
         row['segment_signed_at']=next((v['signed_at'] for v in route_driver_signatures(c,row['id'])['signatures'] if v['driver_id']==s['driver_id']),None)
     c.close();return rows
 
+@app.get('/api/driver/routes/history-pending')
+def driver_history_pending_routes(req:Request):
+    session=driver_auth(req)
+    c=db()
+    try:
+        rows=[dict(row) for row in c.execute(f"""SELECT dr.id,dr.service_date,r.code,
+            COUNT(*) total,SUM(CASE WHEN {DRIVER_DONE_SQL} THEN 1 ELSE 0 END) completed,
+            CASE WHEN dr.secretary_signed_at IS NOT NULL OR dr.secretary_signature IS NOT NULL
+                 OR EXISTS(SELECT 1 FROM daily_reports rp WHERE rp.service_date=dr.service_date
+                    AND rp.status IN ('LOCKED','AMENDING')) THEN 1 ELSE 0 END locked
+            FROM daily_routes dr JOIN routes r ON r.id=dr.route_id
+            JOIN deliveries x ON x.daily_route_id=dr.id
+            LEFT JOIN delivery_driver_assignments a ON a.delivery_id=x.id
+            WHERE dr.service_date>=? AND dr.service_date<?
+              AND dr.status<>'DRIVER_SIGNED' AND dr.driver_signature IS NULL
+              AND dr.driver_signed_at IS NULL
+              AND x.status<>'VOID' AND {OPERATING_DELIVERY_SQL}
+              AND COALESCE(a.driver_id,dr.driver_id)=?
+              AND NOT EXISTS(SELECT 1 FROM route_segment_signatures ss
+                     WHERE ss.daily_route_id=dr.id AND ss.driver_id=?)
+            GROUP BY dr.id,dr.service_date,r.code,dr.secretary_signed_at,dr.secretary_signature
+            ORDER BY dr.service_date DESC,r.code""",
+            (branch_history_earliest(),today(),session['driver_id'],session['driver_id'])).fetchall()]
+        for row in rows:
+            row['historical']=True
+            row['blocked_reason']=('路線已簽核或日報已鎖定' if row['locked'] else
+                '您負責的站點尚未全部完成運送' if row['completed']!=row['total'] else '')
+        return JSONResponse({'routes':rows},headers=DRIVER_PAGE_HEADERS)
+    finally:
+        c.close()
+
+
 @app.get('/api/driver/routes/{rid}/summary')
 def driver_route_summary(rid:int,req:Request):
     s=driver_auth(req);c=db()
@@ -4371,10 +4403,14 @@ async def segment_sign(rid:int,req:Request):
     try:
         lock_schedule_writes(c)
         dr=c.execute('SELECT * FROM daily_routes WHERE id=?',(rid,)).fetchone()
-        if not dr or (dr['service_date']!=today() and not c.execute(f'''SELECT 1 FROM daily_routes dr
-            WHERE dr.id=? AND dr.service_date<? AND {HISTORICAL_DRIVER_ROUTE_SQL}''',(rid,today())).fetchone()):
+        if not dr or (dr['service_date']!=today()
+                and not branch_history_earliest()<=dr['service_date']<today()
+                and not c.execute(f'''SELECT 1 FROM daily_routes dr
+                    WHERE dr.id=? AND dr.service_date<? AND {HISTORICAL_DRIVER_ROUTE_SQL}''',(rid,today())).fetchone()):
             raise HTTPException(404,'找不到可簽名的配送路線')
-        if dr['secretary_signed_at'] or is_report_locked(c,dr['service_date']):raise HTTPException(409,'路線已簽核或日報已鎖定')
+        if dr['secretary_signed_at'] or dr['secretary_signature'] or is_report_locked(c,dr['service_date']):raise HTTPException(409,'路線已簽核或日報已鎖定')
+        if dr['status']=='DRIVER_SIGNED' or dr['driver_signature'] or dr['driver_signed_at']:
+            raise HTTPException(409,'已簽名，不可覆蓋')
         assigned=c.execute(f"""SELECT COUNT(*) n,SUM(CASE WHEN {DRIVER_DONE_SQL} THEN 1 ELSE 0 END) done FROM deliveries x LEFT JOIN delivery_driver_assignments a ON a.delivery_id=x.id WHERE x.daily_route_id=? AND x.status<>'VOID' AND {OPERATING_DELIVERY_SQL} AND COALESCE(a.driver_id,?)=?""",(rid,dr['driver_id'],s['driver_id'])).fetchone()
         if not assigned or not assigned['n'] or assigned['done']<assigned['n']:raise HTTPException(409,'您負責的站點尚未全部完成運送')
         if c.execute('SELECT 1 FROM route_segment_signatures WHERE service_date=? AND daily_route_id=? AND driver_id=?',(dr['service_date'],rid,s['driver_id'])).fetchone():raise HTTPException(409,'已簽名，不可覆蓋')

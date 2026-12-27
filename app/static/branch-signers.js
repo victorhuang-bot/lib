@@ -36,6 +36,17 @@ async function loadBranchSigners() {
           }
         };
         item.append(stop);
+      } else {
+        const restore = document.createElement('button');
+        restore.type = 'button'; restore.className = 'btn'; restore.textContent = '恢復啟用';
+        restore.onclick = () => {
+          if (confirm('確定恢復啟用「' + row.name + '」？')) {
+            void changeBranchSigner(() => bapi('/api/branch-session/signers/' + row.id, {
+              method: 'PATCH', body: JSON.stringify({ active: true })
+            }));
+          }
+        };
+        item.append(restore);
       }
       list.append(item);
     }

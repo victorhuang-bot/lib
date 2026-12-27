@@ -39,6 +39,8 @@ jobs:
           node tests/issue63_browser.mjs
           node tests/issue65_browser.mjs
           node tests/historical_office_ui.mjs
+          node tests/driver_history_browser.mjs
+          node tests/branch_restore_browser.mjs
       - uses: actions/upload-artifact@v4
         with:
           name: dispatch-browser-screenshots
