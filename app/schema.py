@@ -30,6 +30,7 @@ BASE_SCHEMA = r"""
     CREATE TABLE IF NOT EXISTS route_handoffs(id INTEGER PRIMARY KEY, service_date TEXT, daily_route_id INTEGER, from_driver_id INTEGER, to_driver_id INTEGER, start_delivery_id INTEGER, reason TEXT, note TEXT, created_by INTEGER, created_at TEXT);
     CREATE TABLE IF NOT EXISTS delivery_driver_assignments(id INTEGER PRIMARY KEY, delivery_id INTEGER UNIQUE, driver_id INTEGER, assigned_at TEXT, handoff_id INTEGER);
     CREATE TABLE IF NOT EXISTS route_segment_signatures(id INTEGER PRIMARY KEY, service_date TEXT, daily_route_id INTEGER, driver_id INTEGER, signature TEXT, signed_at TEXT, UNIQUE(service_date,daily_route_id,driver_id));
+    CREATE TABLE IF NOT EXISTS driver_history_archives(daily_route_id BIGINT NOT NULL, driver_id BIGINT NOT NULL, active INTEGER NOT NULL DEFAULT 1, reason TEXT NOT NULL, archived_at TEXT NOT NULL, archived_by BIGINT NOT NULL, PRIMARY KEY(daily_route_id,driver_id));
 """
 
 
