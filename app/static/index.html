@@ -167,6 +167,20 @@
     <div class="muted">PNG 下載會依目前選擇的日期與路線產生唯讀作業確認檔；若未指定路線則包含該日全部路線。</div>
     <div id="historyResult" style="overflow:auto"><div class="muted">請選擇日期或條件後查詢。</div></div>
   </div>
+  <div class="card hidden" id="driverArchivePanel" style="margin-top:16px">
+    <h2>歷史路線封存（司機補簽）</h2>
+    <p class="muted">僅管理者可封存過去12個月尚未簽名的司機路線（含支援區段）。封存不等於簽名、不刪除配送或報表，也不取消分館補簽及數量更正。已可補簽的路線建議先請司機簽名。</p>
+    <div class="toolbar">
+      <label>路線 <select id="archiveRoute"><option value="">全部路線</option><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option></select></label>
+      <label>狀態 <select id="archiveState"><option value="pending">待補簽</option><option value="archived">已封存</option></select></label>
+      <button type="button" class="btn alt" onclick="loadDriverArchives()">查詢歷史路線</button>
+      <button type="button" class="btn alt" onclick="selectArchiveRows(true)">全選顯示結果</button>
+      <button type="button" class="btn alt" onclick="selectArchiveRows(false)">取消全選</button>
+      <button type="button" class="btn danger" id="archiveSubmit" onclick="changeDriverArchives()">批次封存</button>
+    </div>
+    <p id="archiveMessage" role="status" class="muted">請選擇路線後查詢。</p>
+    <div id="archiveResults" style="overflow:auto"></div>
+  </div>
   <div id="historyDetail"></div>
 </section>
 <section id="pendingAssistCard"><div class="card">
@@ -959,7 +973,51 @@ async function saveItems(id,branchId=null,serviceDate=null){
 }
 
 
+
+let archiveRows=[],archiveBusy=false,archiveQuerySeq=0;
+const archiveEsc=v=>String(v??'').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+function selectArchiveRows(checked){
+  document.querySelectorAll('#archiveResults input[type=checkbox]').forEach(el=>el.checked=checked);
+}
+async function loadDriverArchives(){
+  if(me?.role!=='ADMIN'||archiveBusy)return;
+  const seq=++archiveQuerySeq;
+  const route=document.getElementById('archiveRoute').value,state=document.getElementById('archiveState').value;
+  const results=document.getElementById('archiveResults'),msg=document.getElementById('archiveMessage');
+  archiveRows=[];results.replaceChildren();msg.textContent='查詢中…';
+  document.getElementById('archiveSubmit').textContent=state==='archived'?'批次恢復補簽':'批次封存';
+  try{
+    const rows=await api('/api/history/driver-archives?'+new URLSearchParams(route?{route}:{}));
+    if(seq!==archiveQuerySeq)return;
+    archiveRows=rows.filter(row=>Boolean(row.archived)===(state==='archived'));
+    msg.textContent='共 '+archiveRows.length+' 筆。'+(state==='pending'?'已完成所有站點者，請優先補簽。':'恢復後仍須符合原簽名條件。');
+    if(!archiveRows.length)return;
+    results.innerHTML='<table style="min-width:660px"><thead><tr><th>選取</th><th>日期</th><th>路線／司機</th><th>完成站數</th><th>狀態</th><th>封存原因／時間</th></tr></thead><tbody>'+
+      archiveRows.map((r,i)=>'<tr><td><input type="checkbox" data-archive-index="'+i+'" aria-label="選取 '+archiveEsc(r.service_date+' '+r.route_code+'線 '+r.driver_name)+'"></td><td>'+archiveEsc(r.service_date)+'</td><td>'+archiveEsc(r.route_code+' 線｜'+r.driver_name)+'</td><td>'+archiveEsc(r.completed+' / '+r.total)+'</td><td>'+(r.archived?'已封存':r.locked?'日報或路線已鎖定':r.completed===r.total?'可補簽':'尚未完成')+'</td><td>'+archiveEsc(r.archived?r.reason+'｜'+fmtDateTime(r.archived_at):'—')+'</td></tr>').join('')+'</tbody></table>';
+  }catch(e){if(seq===archiveQuerySeq)msg.textContent='查詢失敗：'+e.message}
+}
+async function changeDriverArchives(){
+  if(me?.role!=='ADMIN'||archiveBusy)return;
+  const selected=Array.from(document.querySelectorAll('#archiveResults input:checked')).map(el=>archiveRows[Number(el.dataset.archiveIndex)]).filter(Boolean);
+  if(!selected.length){alert('請先勾選路線');return;}
+  if(selected.length>200){alert('單次最多200筆，請縮小查詢或分批處理');return;}
+  const restore=Boolean(selected[0].archived),label=restore?'恢復補簽':'封存';
+  const reason=prompt(label+'原因（必填，最多500字）：');
+  if(!reason?.trim())return;
+  if(!confirm('確定'+label+' '+selected.length+' 筆司機歷史路線？'+(restore?'恢復不代表可立即簽名。':'不會刪除任何配送或簽名；更正及報表不受影響。')))return;
+  archiveBusy=true;
+  const button=document.getElementById('archiveSubmit');button.disabled=true;
+  try{
+    const r=await api('/api/history/driver-archives',{method:'POST',body:JSON.stringify({action:restore?'restore':'archive',reason:reason.trim(),segments:selected.map(x=>({daily_route_id:Number(x.daily_route_id),driver_id:Number(x.driver_id)}))})});
+    alert('已'+label+' '+r.changed+' 筆');
+  }catch(e){alert(e.message)}
+  finally{archiveBusy=false;button.disabled=false;await loadDriverArchives();}
+}
+document.getElementById('archiveRoute').addEventListener('change',()=>loadDriverArchives());
+document.getElementById('archiveState').addEventListener('change',()=>loadDriverArchives());
+
 function initHistory(){
+  document.getElementById('driverArchivePanel').classList.toggle('hidden',me?.role!=='ADMIN');
   if(histDate&&!histDate.value)histDate.value=localToday();
   historyResult.innerHTML='<div class="muted">可依日期、路線、分館、狀態查詢。歷史資料預設唯讀。</div>';
 }
