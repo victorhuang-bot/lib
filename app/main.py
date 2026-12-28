@@ -1940,6 +1940,7 @@ def validate_office_document_review(c, entity_type, entity_id, payload):
 @app.get('/api/driver/today')
 def driver_today(req:Request):
     s=driver_auth(req); c=db(); rows=[dict(x) for x in c.execute(f'''SELECT x.*,b.name branch_name,b.code branch_code,r.code route_code, CASE WHEN dda.driver_id<>dr.driver_id THEN 1 ELSE 0 END is_support FROM deliveries x JOIN branches b ON b.id=x.branch_id JOIN daily_routes dr ON dr.id=x.daily_route_id JOIN routes r ON r.id=dr.route_id LEFT JOIN delivery_driver_assignments dda ON dda.delivery_id=x.id WHERE ((x.service_date=? AND {OPERATING_DELIVERY_SQL}) OR ({PENDING_DOCUMENT_SQL}) OR (x.status='STOP_COMPLETED' AND x.service_date>=? AND x.service_date<=? AND (x.corrected_at IS NOT NULL OR EXISTS(SELECT 1 FROM audit_logs al WHERE al.entity_type='DELIVERY' AND al.entity_id=CAST(x.id AS TEXT) AND al.action='DRIVER_DOCUMENT_CONFIRMED'))) OR (x.status='WAITING_DRIVER_CONFIRM' AND ({OFFICE_DRIVER_INFO_SQL} OR ({BRANCH_RECEIPT_SQL} AND x.service_date>=? AND x.service_date<=?)))) AND COALESCE(dda.driver_id,dr.driver_id)=? AND x.status<>'VOID' ORDER BY r.code,b.stop_order''',(today(),branch_history_earliest(),today(),branch_history_earliest(),today(),s['driver_id'])).fetchall()]
+    rows=[row for row in rows if not (row['service_date']<today() and row['status']=='STOP_COMPLETED' and c.execute('SELECT 1 FROM driver_history_archives WHERE daily_route_id=? AND driver_id=? AND active=1',(row['daily_route_id'],s['driver_id'])).fetchone())]
     for row in rows:
         row['historical']=row['service_date']<today()
         proposal=pending_document_correction(c,row)
@@ -2208,11 +2209,97 @@ def driver_routes_today(req:Request):
       (SELECT COUNT(*) FROM deliveries x LEFT JOIN delivery_driver_assignments a ON a.delivery_id=x.id WHERE x.daily_route_id=dr.id AND {DRIVER_DONE_SQL} AND COALESCE(a.driver_id,dr.driver_id)=?) completed
       FROM daily_routes dr JOIN routes r ON r.id=dr.route_id WHERE (dr.service_date=? OR (dr.service_date<? AND dr.status<>'DRIVER_SIGNED' AND {HISTORICAL_DRIVER_ROUTE_SQL}))
       AND EXISTS(SELECT 1 FROM deliveries x LEFT JOIN delivery_driver_assignments a ON a.delivery_id=x.id WHERE x.daily_route_id=dr.id AND x.status<>'VOID' AND {OPERATING_DELIVERY_SQL} AND COALESCE(a.driver_id,dr.driver_id)=?) ORDER BY r.code""",(s['driver_id'],s['driver_id'],today(),today(),s['driver_id'])).fetchall()]
+    rows=[row for row in rows if not (row['service_date']<today() and c.execute('SELECT 1 FROM driver_history_archives WHERE daily_route_id=? AND driver_id=? AND active=1',(row['id'],s['driver_id'])).fetchone())]
     for row in rows:
         row['historical']=row['service_date']<today()
         row['is_support']=row['driver_id']!=s['driver_id']
         row['segment_signed_at']=next((v['signed_at'] for v in route_driver_signatures(c,row['id'])['signatures'] if v['driver_id']==s['driver_id']),None)
     c.close();return rows
+
+# Historical signature archives are per actual driver segment, not per route owner.
+# No delivery status, quantities, signature or report fields are changed.
+def history_archive_rows(c, route=None):
+    params=[branch_history_earliest(),today()]
+    route_filter=''
+    if route:
+        route_filter=' AND r.code=?'
+        params.append(route)
+    return [dict(x) for x in c.execute(f"""SELECT dr.id daily_route_id,dr.service_date,r.code route_code,
+        COALESCE(a.driver_id,dr.driver_id) driver_id,d.name driver_name,
+        COUNT(*) total,SUM(CASE WHEN {DRIVER_DONE_SQL} THEN 1 ELSE 0 END) completed,
+        COALESCE(h.active,0) archived,h.reason,h.archived_at,
+        CASE WHEN dr.secretary_signed_at IS NOT NULL OR dr.secretary_signature IS NOT NULL
+          OR EXISTS(SELECT 1 FROM daily_reports rp WHERE rp.service_date=dr.service_date AND rp.status IN ('LOCKED','AMENDING'))
+          THEN 1 ELSE 0 END locked
+        FROM daily_routes dr JOIN routes r ON r.id=dr.route_id
+        JOIN deliveries x ON x.daily_route_id=dr.id LEFT JOIN delivery_driver_assignments a ON a.delivery_id=x.id
+        JOIN drivers d ON d.id=COALESCE(a.driver_id,dr.driver_id)
+        LEFT JOIN driver_history_archives h ON h.daily_route_id=dr.id AND h.driver_id=d.id
+        WHERE dr.service_date>=? AND dr.service_date<? {route_filter}
+        AND dr.status<>'DRIVER_SIGNED' AND dr.driver_signature IS NULL AND dr.driver_signed_at IS NULL
+        AND x.status<>'VOID' AND {OPERATING_DELIVERY_SQL}
+        AND NOT EXISTS(SELECT 1 FROM route_segment_signatures ss WHERE ss.daily_route_id=dr.id AND ss.driver_id=d.id)
+        GROUP BY dr.id,dr.service_date,r.code,d.id,d.name,h.active,h.reason,h.archived_at,dr.secretary_signed_at,dr.secretary_signature
+        ORDER BY dr.service_date DESC,r.code,d.name""",tuple(params)).fetchall()]
+
+
+@app.get('/api/history/driver-archives')
+def history_driver_archives(req:Request, route:str|None=None):
+    require_user(req,['ADMIN'])
+    c=db()
+    try: return history_archive_rows(c,route)
+    finally: c.close()
+
+
+@app.post('/api/history/driver-archives')
+async def change_history_driver_archives(req:Request):
+    u=require_user(req,['ADMIN'])
+    p=await req.json()
+    if not isinstance(p,dict):
+        raise HTTPException(400,'格式錯誤')
+    action=p.get('action')
+    reason=p.get('reason')
+    selections=p.get('segments')
+    if action not in ('archive','restore') or not isinstance(reason,str) or not reason.strip() or len(reason)>500:
+        raise HTTPException(400,'請選擇封存或恢復並填寫原因（最多500字）')
+    if not isinstance(selections,list) or not 1<=len(selections)<=200:
+        raise HTTPException(400,'請選擇1至200筆歷史司機路線')
+    keys=[]
+    for item in selections:
+        if not isinstance(item,dict) or any(type(item.get(k)) is not int or item[k]<=0 for k in ('daily_route_id','driver_id')):
+            raise HTTPException(400,'路線或司機格式錯誤')
+        keys.append((item['daily_route_id'],item['driver_id']))
+    if len(set(keys))!=len(keys):
+        raise HTTPException(400,'不可重複選取')
+    c=db()
+    try:
+        lock_schedule_writes(c)
+        rows={(row['daily_route_id'],row['driver_id']):row for row in history_archive_rows(c)}
+        target=1 if action=='archive' else 0
+        for key in keys:
+            row=rows.get(key)
+            if not row or row['archived']==target:
+                raise HTTPException(409,'路線已簽名、超出歷史範圍或封存狀態已變動，請重新查詢')
+        for rid,did in keys:
+            before=rows[(rid,did)]
+            if target:
+                c.execute("""INSERT INTO driver_history_archives(daily_route_id,driver_id,active,reason,archived_at,archived_by)
+                  VALUES(?,?,1,?,?,?) ON CONFLICT(daily_route_id,driver_id) DO UPDATE SET
+                  active=1,reason=excluded.reason,archived_at=excluded.archived_at,archived_by=excluded.archived_by""",
+                  (rid,did,reason.strip(),now(),u['id']))
+            else:
+                c.execute('UPDATE driver_history_archives SET active=0 WHERE daily_route_id=? AND driver_id=?',(rid,did))
+            audit(c,'USER',u['id'],u['role'],'DRIVER_HISTORY_ARCHIVE' if target else 'DRIVER_HISTORY_RESTORE',
+                  'DAILY_ROUTE',rid,before={'driver_id':did,'archived':before['archived']},
+                  after={'driver_id':did,'archived':target,'service_date':before['service_date']},reason=reason.strip())
+        c.commit()
+    except BaseException:
+        c.rollback()
+        raise
+    finally: c.close()
+    await publish({'type':'route.updated'})
+    return {'ok':True,'changed':len(keys)}
+
 
 @app.get('/api/driver/routes/history-pending')
 def driver_history_pending_routes(req:Request):
@@ -2232,6 +2319,7 @@ def driver_history_pending_routes(req:Request):
               AND dr.driver_signed_at IS NULL
               AND x.status<>'VOID' AND {OPERATING_DELIVERY_SQL}
               AND COALESCE(a.driver_id,dr.driver_id)=?
+              AND NOT EXISTS(SELECT 1 FROM driver_history_archives h WHERE h.daily_route_id=dr.id AND h.driver_id=COALESCE(a.driver_id,dr.driver_id) AND h.active=1)
               AND NOT EXISTS(SELECT 1 FROM route_segment_signatures ss
                      WHERE ss.daily_route_id=dr.id AND ss.driver_id=?)
             GROUP BY dr.id,dr.service_date,r.code,dr.secretary_signed_at,dr.secretary_signature
@@ -4539,6 +4627,8 @@ async def segment_sign(rid:int,req:Request):
                 and not c.execute(f'''SELECT 1 FROM daily_routes dr
                     WHERE dr.id=? AND dr.service_date<? AND {HISTORICAL_DRIVER_ROUTE_SQL}''',(rid,today())).fetchone()):
             raise HTTPException(404,'找不到可簽名的配送路線')
+        if c.execute('SELECT 1 FROM driver_history_archives WHERE daily_route_id=? AND driver_id=? AND active=1',(rid,s['driver_id'])).fetchone():
+            raise HTTPException(409,'歷史路線已封存，請由管理者恢復後補簽')
         if dr['secretary_signed_at'] or dr['secretary_signature'] or is_report_locked(c,dr['service_date']):raise HTTPException(409,'路線已簽核或日報已鎖定')
         if dr['status']=='DRIVER_SIGNED' or dr['driver_signature'] or dr['driver_signed_at']:
             raise HTTPException(409,'已簽名，不可覆蓋')
