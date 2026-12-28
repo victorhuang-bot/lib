@@ -2225,7 +2225,7 @@ def history_archive_rows(c, route=None):
         route_filter=' AND r.code=?'
         params.append(route)
     return [dict(x) for x in c.execute(f"""SELECT dr.id daily_route_id,dr.service_date,r.code route_code,
-        COALESCE(a.driver_id,dr.driver_id) driver_id,d.name driver_name,
+        d.id driver_id,d.name driver_name,
         COUNT(*) total,SUM(CASE WHEN {DRIVER_DONE_SQL} THEN 1 ELSE 0 END) completed,
         COALESCE(h.active,0) archived,h.reason,h.archived_at,
         CASE WHEN dr.secretary_signed_at IS NOT NULL OR dr.secretary_signature IS NOT NULL
