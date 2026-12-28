@@ -33,6 +33,7 @@ from test_disabled_receipts import DisabledReceiptCases
 from test_office_quantity_draft import OfficeQuantityDraftCases
 from test_office_driver_info import OfficeDriverInfoCases
 from test_driver_login import DriverLoginCases
+from test_driver_archive import DriverArchiveCases
 from test_branch_independent_receipt import IndependentReceiptCases
 from test_historical_office_signing import HistoricalOfficeSigningCases
 from fastapi.testclient import TestClient
@@ -66,7 +67,7 @@ class PostgreSQLFixture(unittest.TestCase):
         with self.connection() as c:
             self.assertEqual(c.execute('SELECT current_database() AS name').fetchone()['name'],name)
             tables=c.execute("SELECT tablename FROM pg_tables WHERE schemaname='public'").fetchall()
-            self.assertEqual(len(tables),28)
+            self.assertEqual(len(tables),29)
             for row in tables:
                 if row['tablename']!='schema_migrations':
                     self.assertEqual(c.execute('SELECT COUNT(*) AS n FROM '+row['tablename']).fetchone()['n'],0)
@@ -92,6 +93,10 @@ class PostgreSQLFixture(unittest.TestCase):
         except BaseException:
             c.rollback();raise
         finally:c.close()
+
+
+class PostgreSQLDriverArchiveTests(DriverArchiveCases, PostgreSQLFixture):
+    pass
 
 
 class PostgreSQLManualTests(cases.ManualPostponementCases, PostgreSQLFixture):
@@ -150,7 +155,7 @@ def run():
             subprocess.run([str(binary/'pg_ctl'),'-D',str(data),'-l',str(root/'postgres.log'),
                             '-o',f"-h '' -k {sock} -p 55495",'-w','start'],check=True,stdout=subprocess.DEVNULL)
             started=True;PostgreSQLFixture.socket_dir=sock
-            test_classes=(PostgreSQLManualTests, PostgreSQLOfficeDriverInfoTests, PostgreSQLDriverLoginTests, PostgreSQLIndependentReceiptTests, PostgreSQLHistoricalOfficeSigningTests)
+            test_classes=(PostgreSQLDriverArchiveTests, PostgreSQLManualTests, PostgreSQLOfficeDriverInfoTests, PostgreSQLDriverLoginTests, PostgreSQLIndependentReceiptTests, PostgreSQLHistoricalOfficeSigningTests)
             suite=unittest.TestSuite(unittest.defaultTestLoader.loadTestsFromTestCase(cls) for cls in test_classes)
             result=unittest.TextTestRunner(verbosity=2).run(suite)
             report={'engine':'PostgreSQL','version':PostgreSQLManualTests.version,
