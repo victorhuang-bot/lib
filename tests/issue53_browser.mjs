@@ -236,6 +236,7 @@ try {
       await page.getByRole('button',{name:'清除簽名'}).click();
       assert.equal(await button.isDisabled(),true);
       const box = await canvas.boundingBox();
+      assert.equal(await canvas.evaluate(el=>{const r=el.getBoundingClientRect();return document.elementFromPoint(r.left+12,r.top+12)===el&&document.elementFromPoint(r.left+60,r.top+34)===el}),true,'signature must stay in view after clearing');
       await page.mouse.move(box.x + 12, box.y + 12);
       await page.mouse.down();
       await page.mouse.move(box.x + 60, box.y + 34, {steps: 5});
