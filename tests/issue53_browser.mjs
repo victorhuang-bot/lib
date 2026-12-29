@@ -178,9 +178,9 @@ try {
     await assertItemCards(page.locator('#work .delivery-quantities'),Object.keys(itemCards));
     assert.equal(await page.locator('#sig').isVisible(),false);
     assert.equal(await page.locator('#docReturn').inputValue(),'');
-    await page.locator('[data-quantity-check="received"]').check();
-    await page.locator('[data-quantity-check="sent"]').check();
-    assert.equal(await page.locator('#showQuantityReview').isDisabled(),true);
+    assert.equal(await page.locator('[data-quantity-check]').count(),0);
+    assert.equal(await page.locator('#branchSignDockButton').textContent(),'前往填寫數量');
+    await page.locator('#branchSignDockButton').click();
     assert.equal(await page.locator('#quantityMissingNotice').isVisible(),true);
     assert.equal(await page.locator('#sig').isVisible(),false);
     await page.locator('[data-zero-for="docReturn"]').click();
@@ -192,35 +192,31 @@ try {
     await page.locator('#inn').fill('44');
     await page.locator('#inn').fill('');
     async function review() {
-      await page.locator('[data-quantity-check="received"]').check();
-      await page.locator('[data-quantity-check="sent"]').check();
-      await page.locator('#showQuantityReview').click();
+      if(await page.locator('#sig').isVisible())return;
+      assert.equal(await page.locator('#branchSignDockButton').textContent(),'確認四項數量，前往簽名');
+      await page.locator('#branchSignDockButton').click();
+      await page.locator('#sig').waitFor();
     }
     const size=profile==='iPhone 13'?'mobile':'desktop';
     const screenshot=state=>page.locator('#work').screenshot({path:`browser-artifacts/issue61-${size}-${state}.png`});
     await screenshot('quantities');
-    await page.locator('[data-quantity-check="received"]').check();
-    await page.locator('[data-quantity-check="sent"]').check();
-    await page.locator('#branchSignDockButton').click();
+    await review();
     await page.locator('#quantityReview').waitFor();
-    assert.equal(await page.locator('#sig').isVisible(),false);
+    assert.equal(await page.locator('#sig').isVisible(),true);
+    assert.equal(await page.locator('#confirmQuantityReview').count(),0);
+    assert.equal(await page.locator('[data-quantity-check]').count(),0);
     await assertItemCards(page.locator('#quantityReview'),[],true);
     assert.equal(await page.locator('[data-review="document_return"]').textContent(),'0');
     assert.equal(await page.locator('[data-review="inbound"]').textContent(),'44 箱');
-    await page.getByText('確認實際數量正確即可繼續。',{exact:false}).waitFor();
+    await page.getByText('與以往紀錄不同：',{exact:false}).waitFor();
     await screenshot('review');
-    await page.locator('#editQuantityReview').click();
-    assert.equal(await page.locator('#sig').isVisible(),false);
-    assert.equal(await page.locator('#showQuantityReview').isDisabled(),true);
-    await review();
-    await page.locator('#confirmQuantityReview').click();
+    // Changing any quantity invalidates the one confirmation and hides signing.
     await page.locator('#doc').fill('16');
     assert.equal(await page.locator('#sig').isVisible(),false);
-    assert.equal(await page.locator('[data-quantity-check="sent"]').isChecked(),true);
+    assert.equal(await page.locator('#quantityReview').isVisible(),false);
     await page.locator('#doc').fill('15');
     async function sign() {
       await review();
-      await page.locator('#confirmQuantityReview').click();
       await page.locator('#signer').selectOption('1');
       const canvas = page.locator('#sig');
       await canvas.scrollIntoViewIfNeeded();
