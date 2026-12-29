@@ -31,6 +31,9 @@ BASE_SCHEMA = r"""
     CREATE TABLE IF NOT EXISTS delivery_driver_assignments(id INTEGER PRIMARY KEY, delivery_id INTEGER UNIQUE, driver_id INTEGER, assigned_at TEXT, handoff_id INTEGER);
     CREATE TABLE IF NOT EXISTS route_segment_signatures(id INTEGER PRIMARY KEY, service_date TEXT, daily_route_id INTEGER, driver_id INTEGER, signature TEXT, signed_at TEXT, UNIQUE(service_date,daily_route_id,driver_id));
     CREATE TABLE IF NOT EXISTS driver_history_archives(daily_route_id BIGINT NOT NULL, driver_id BIGINT NOT NULL, active INTEGER NOT NULL DEFAULT 1, reason TEXT NOT NULL, archived_at TEXT NOT NULL, archived_by BIGINT NOT NULL, PRIMARY KEY(daily_route_id,driver_id));
+    CREATE TABLE IF NOT EXISTS school_delivery_tasks(id INTEGER PRIMARY KEY, service_date TEXT NOT NULL, branch_id BIGINT NOT NULL, school_name TEXT NOT NULL, direction TEXT NOT NULL CHECK(direction IN ('SEND','RECEIVE')), quantity INTEGER NOT NULL CHECK(quantity>0), route_id BIGINT, confirmed_driver_id BIGINT, confirmed_at TEXT, status TEXT NOT NULL DEFAULT 'PENDING' CHECK(status IN ('PENDING','CONFIRMED','CANCELLED')), created_at TEXT NOT NULL, created_by TEXT NOT NULL, request_key TEXT NOT NULL UNIQUE, row_version INTEGER NOT NULL DEFAULT 1);
+    CREATE INDEX IF NOT EXISTS school_delivery_date_route ON school_delivery_tasks(service_date,route_id,status);
+    CREATE INDEX IF NOT EXISTS school_delivery_branch_date ON school_delivery_tasks(branch_id,service_date);
 """
 
 

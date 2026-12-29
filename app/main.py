@@ -17,6 +17,7 @@ except Exception:
 
 from datetime import datetime, timedelta, date, timezone
 from zoneinfo import ZoneInfo
+from app.school_tasks import confirmed_rows as school_confirmed_rows, register_school_routes
 from app.services.gmail_service import send_email as gmail_send_email, gmail_config, gmail_diagnostics
 import qrcode
 from openpyxl import Workbook
@@ -3122,6 +3123,10 @@ async def branch_correct_document(req:Request):
         _signer_branch(c,sess)
         x=c.execute('SELECT * FROM deliveries WHERE id=? AND branch_id=?',
                     (sess['delivery_id'],sess['branch_id'])).fetchone()
+        if p.get('retry_submission') is True and x and x['status']=='WAITING_DRIVER_RECONFIRM':
+            previous=pending_document_correction(c,x)
+            if previous and p.get('signature')==previous.get('signature') and p.get('signer')==previous.get('signer') and p.get('signer_id')==previous.get('signer_id') and reason==previous.get('reason') and p.get('quantity_review')=={**delivery_quantities(x),**{k:previous[k] for k in DELIVERY_QUANTITY_FIELDS if k in previous}}:
+                return {'ok':True,'status':'WAITING_DRIVER_RECONFIRM','already_submitted':True}
         if not x or not can_correct_branch_document(c,x):
             raise HTTPException(409,'此配送目前無法申請數量更正')
         if p.get('row_version')!=x['row_version']:
@@ -3491,16 +3496,20 @@ def secretary_sign_status(req:Request, service_date:str|None=None, route:str|Non
         route_row['can_office_sign']=reason is None
     revisions=office_document_revisions(c,'DAY',dte)
     day_pending=bool(c.execute(f"SELECT 1 FROM deliveries x WHERE x.service_date=? AND {PENDING_DOCUMENT_SQL}",(dte,)).fetchone())
+    school_rows=school_confirmed_rows(c,dte,dte)
+    school_pending=c.execute("SELECT COUNT(*) n FROM school_delivery_tasks WHERE service_date=? AND status='PENDING'",(dte,)).fetchone()['n']
+    school_outbound=sum(t['quantity'] for t in school_rows if t['direction']=='SEND')
+    school_inbound=sum(t['quantity'] for t in school_rows if t['direction']=='RECEIVE')
     c.close()
     # Route filtering is display-only: final approval always covers the entire day.
     active=[r for r in rows if r['total']>0]
-    driver_signed=bool(active) and all(r['status']=='DRIVER_SIGNED' and not r['document_corrections_pending'] for r in active)
+    driver_signed=bool(active or school_rows) and all(r['status']=='DRIVER_SIGNED' and not r['document_corrections_pending'] for r in active)
     office_signed=driver_signed and all(r['secretary_signature'] for r in active)
-    can_final_sign=bool(dte<=current_day and office_signed and not day_pending and not draft_routes and not locked and
+    can_final_sign=bool(dte<=current_day and office_signed and not school_pending and not day_pending and not draft_routes and not locked and
                         not (report and any(report[k] is not None for k in ('secretary_signature','secretary_signed_at','locked_at'))))
     return {'service_date':dte,'today':current_day,'routes':[r for r in rows if not route or str(r['code'])==str(route)],
             'all_required_routes_signed':driver_signed,'all_required_routes_office_signed':bool(office_signed),
-            'can_final_sign':can_final_sign,'report':dict(report) if report else None,'review_revision':revisions[0]['id'] if revisions else None}
+            'can_final_sign':can_final_sign,'school_pending':school_pending,'school_outbound':school_outbound,'school_inbound':school_inbound,'report':dict(report) if report else None,'review_revision':revisions[0]['id'] if revisions else None}
 
 @app.get('/api/routes/{rid}/signed-summary')
 def route_signed_summary(rid:int,req:Request):
@@ -3575,7 +3584,9 @@ async def final_sign(req:Request):
         if report and (report['status']=='LOCKED' or any(report[k] is not None for k in ('secretary_signature','secretary_signed_at','locked_at'))):
             raise HTTPException(409,'日報已有簽核或鎖定紀錄，不可覆寫')
         active=c.execute(f"""SELECT dr.id,dr.status FROM daily_routes dr WHERE dr.service_date=? AND EXISTS(SELECT 1 FROM deliveries x WHERE x.daily_route_id=dr.id AND x.status<>'VOID' AND {OPERATING_DELIVERY_SQL})""",(day,)).fetchall()
-        if not active: raise HTTPException(409,'所選日期沒有配送路線')
+        if c.execute("SELECT 1 FROM school_delivery_tasks WHERE service_date=? AND status='PENDING'",(day,)).fetchone():
+            raise HTTPException(409,'尚有獨立校園任務待司機確認或後台取消，一般路線簽名不受影響')
+        if not active and not school_confirmed_rows(c,day,day): raise HTTPException(409,'所選日期沒有配送路線')
         if office_pending_quantity_drafts(c,service_date=day):
             raise HTTPException(409,'尚有總館代提更正待分館重新簽名')
         if c.execute(f"SELECT 1 FROM deliveries x WHERE x.service_date=? AND {PENDING_DOCUMENT_SQL}",(day,)).fetchone():
@@ -3626,6 +3637,7 @@ def monthly_route_summary(req:Request, month:str|None=None):
         GROUP BY x.service_date,r.code
         ORDER BY x.service_date,{route_code_order()}''',(start,end)).fetchall()]
     routes=[str(x['code']) for x in c.execute(f"SELECT code FROM routes WHERE active=1 ORDER BY {route_code_order('code')}").fetchall()]
+    school_rows=school_confirmed_rows(c,start,(nxt-timedelta(days=1)).isoformat())
     c.close()
     by_date={}
     totals={r:{'document':0,'document_return':0,'outbound':0,'inbound':0} for r in routes}
@@ -3636,6 +3648,13 @@ def monthly_route_summary(req:Request, month:str|None=None):
         totals.setdefault(r,{'document':0,'document_return':0,'outbound':0,'inbound':0})
         totals[r]['document']+=int(x['document_total'] or 0); totals[r]['document_return']+=int(x['document_return_total'] or 0); totals[r]['outbound']+=int(x['outbound_total'] or 0); totals[r]['inbound']+=int(x['inbound_total'] or 0)
         pending+=int(x['late_pending'] or 0)
+    for task in school_rows:
+        d=task['service_date']; r=str(task['route_code'])
+        if r not in routes: routes.append(r)
+        field='outbound' if task['direction']=='SEND' else 'inbound'
+        entry=by_date.setdefault(d,{}).setdefault(r,{'document':0,'document_return':0,'outbound':0,'inbound':0,'late_pending':0,'document_corrections_pending':0})
+        entry[field]+=task['quantity']
+        totals.setdefault(r,{'document':0,'document_return':0,'outbound':0,'inbound':0})[field]+=task['quantity']
     grand={'document':sum(v['document'] for v in totals.values()),'document_return':sum(v['document_return'] for v in totals.values()),'outbound':sum(v['outbound'] for v in totals.values()),'inbound':sum(v['inbound'] for v in totals.values())}
     return {'month':m,'routes':routes,'days':[{'date':d,'routes':by_date[d]} for d in sorted(by_date)],'totals':totals,'grand_total':grand,'late_pending':pending,
             'document_corrections_pending':sum(r['document_corrections_pending'] for r in rows)}
@@ -3680,7 +3699,11 @@ def monthly_boxes_xlsx(req:Request, month:str|None=None):
 
 @app.get('/api/reports/today.csv')
 def report_csv(req:Request):
-    require_user(req,['ADMIN','SECRETARY']);c=db();rows=c.execute(f'''SELECT r.code 路線,d.name 司機,b.name 分館,{REPORT_DOCUMENT_SQL} 公文送出,x.document_return_final 公文收回,x.outbound_final 圖書送出,x.inbound_final 圖書收回,x.note_final 備註,x.signer_name 簽收人,x.branch_signed_at 簽收時間,x.status 狀態 FROM deliveries x JOIN branches b ON b.id=x.branch_id JOIN daily_routes dr ON dr.id=x.daily_route_id JOIN routes r ON r.id=dr.route_id JOIN drivers d ON d.id=dr.driver_id WHERE x.service_date=? AND x.status<>'VOID' AND {OPERATING_DELIVERY_SQL} ORDER BY {route_code_order()},b.stop_order''',(today(),)).fetchall();c.close();bio=io.StringIO();w=csv.writer(bio);headers=rows[0].keys() if rows else [];w.writerow([QUANTITY_LABELS.get(h,h) for h in headers]);[w.writerow(list(r)) for r in rows];data='\ufeff'+bio.getvalue();return Response(data,media_type='text/csv',headers={'Content-Disposition':f'attachment; filename="{today()}_library_logistics.csv"'})
+    require_user(req,['ADMIN','SECRETARY']);c=db();rows=c.execute(f'''SELECT r.code 路線,d.name 司機,b.name 分館,{REPORT_DOCUMENT_SQL} 公文送出,x.document_return_final 公文收回,x.outbound_final 圖書送出,x.inbound_final 圖書收回,x.note_final 備註,x.signer_name 簽收人,x.branch_signed_at 簽收時間,x.status 狀態 FROM deliveries x JOIN branches b ON b.id=x.branch_id JOIN daily_routes dr ON dr.id=x.daily_route_id JOIN routes r ON r.id=dr.route_id JOIN drivers d ON d.id=dr.driver_id WHERE x.service_date=? AND x.status<>'VOID' AND {OPERATING_DELIVERY_SQL} ORDER BY {route_code_order()},b.stop_order''',(today(),)).fetchall()
+    rows=[dict(r) for r in rows]
+    for t in school_confirmed_rows(c,today(),today()):
+        rows.append({'路線':t['route_code'],'司機':t['driver_name'],'分館':t['branch_name'],'公文送出':0,'公文收回':0,'圖書送出':t['quantity'] if t['direction']=='SEND' else 0,'圖書收回':t['quantity'] if t['direction']=='RECEIVE' else 0,'備註':'校園：'+t['school_name'],'簽收人':None,'簽收時間':t['confirmed_at'],'狀態':'校園任務已確認'})
+    c.close();bio=io.StringIO();w=csv.writer(bio);headers=list(rows[0]) if rows else [];w.writerow([QUANTITY_LABELS.get(h,h) for h in headers]);[w.writerow([r[h] for h in headers]) for r in rows];data='\ufeff'+bio.getvalue();return Response(data,media_type='text/csv',headers={'Content-Disposition':f'attachment; filename="{today()}_library_logistics.csv"'})
 @app.get('/api/audit')
 def audits(req:Request,limit:int=100):
     require_user(req,['ADMIN','SECRETARY']);c=db();rows=[dict(x) for x in c.execute('SELECT * FROM audit_logs ORDER BY id DESC LIMIT ?',(min(limit,500),)).fetchall()];c.close();return rows
@@ -3722,7 +3745,7 @@ async def delete_branch(req:Request,bid:int):
     u=require_user(req,['ADMIN']); c=db(); b=c.execute('SELECT * FROM branches WHERE id=?',(bid,)).fetchone()
     if not b: c.close(); raise HTTPException(404,'找不到分館')
     used=c.execute('SELECT 1 FROM deliveries WHERE branch_id=? LIMIT 1',(bid,)).fetchone()
-    if used: c.close(); raise HTTPException(409,'此分館已有配送歷史，為保留簽收紀錄不可永久刪除；請改用「停用」')
+    if used or c.execute('SELECT 1 FROM school_delivery_tasks WHERE branch_id=? LIMIT 1',(bid,)).fetchone(): c.close(); raise HTTPException(409,'此分館已有配送歷史，為保留簽收紀錄不可永久刪除；請改用「停用」')
     c.execute('DELETE FROM branches WHERE id=?',(bid,)); audit(c,'USER',u['id'],u['role'],'DELETE_BRANCH','BRANCH',bid,after={'code':b['code'],'name':b['name']}); c.commit(); c.close(); return {'ok':True}
 
 @app.get('/api/routes')
@@ -3778,7 +3801,7 @@ async def delete_driver(req:Request,did:int):
         UNION ALL SELECT 1 FROM driver_activation_tokens WHERE driver_id=?
         UNION ALL SELECT 1 FROM driver_login_links WHERE driver_id=?
         UNION ALL SELECT 1 FROM driver_sessions WHERE driver_id=? LIMIT 1''',(did,did,did,did)).fetchone()
-    if used or login_history: c.close(); raise HTTPException(409,'此司機已有配送或登入紀錄，請改用「停用」')
+    if used or login_history or c.execute('SELECT 1 FROM school_delivery_tasks WHERE confirmed_driver_id=? LIMIT 1',(did,)).fetchone(): c.close(); raise HTTPException(409,'此司機已有配送或登入紀錄，請改用「停用」')
     c.execute('DELETE FROM drivers WHERE id=?',(did,)); audit(c,'USER',u['id'],u['role'],'DELETE_DRIVER','DRIVER',did,after={'name':d['name']}); c.commit(); c.close(); return {'ok':True}
 @app.post('/api/drivers/{did}/pin')
 async def reset_driver_pin(req:Request,did:int):
@@ -4015,6 +4038,12 @@ def report_rows(c,start_date,end_date):
     rows=[dict(x) for x in c.execute(f"""SELECT x.service_date 日期,r.code 路線,COALESCE(ad.name,dv.name,'') 實際配送司機,b.code 分館代碼,b.name 分館,{REPORT_DOCUMENT_SQL} 公文送出,x.document_return_final 公文收回,x.outbound_final 圖書送出,x.inbound_final 圖書收回,COALESCE(x.note_final,'') 備註,COALESCE(x.correction_signer_name,x.signer_name,'') 簽收人,COALESCE(x.corrected_at,x.branch_signed_at,'') 簽收時間,CASE WHEN EXISTS(SELECT 1 FROM corrections co2 WHERE co2.delivery_id=x.id) OR EXISTS({BRANCH_DOCUMENT_EVENTS}) THEN '是' ELSE '否' END 是否更正,COALESCE((SELECT al.reason FROM audit_logs al WHERE al.entity_type='DELIVERY'
         AND al.entity_id=CAST(x.id AS TEXT) AND al.action='BRANCH_DOCUMENT_PROPOSED'
         ORDER BY al.id DESC LIMIT 1),x.correction_reason,'') 更正原因,CASE WHEN {PENDING_DOCUMENT_SQL} THEN '數量更正待確認' WHEN x.branch_signed_at IS NOT NULL AND EXISTS(SELECT 1 FROM audit_logs al WHERE al.entity_type='DELIVERY' AND al.entity_id=CAST(x.id AS TEXT) AND al.action='BRANCH_LATE_SIGN') THEN '補簽完成' WHEN x.status='LATE_BRANCH_PENDING' THEN '待補簽' WHEN x.branch_signed_at IS NOT NULL THEN '已簽收' ELSE '未簽收' END 分館簽收狀態 FROM deliveries x JOIN branches b ON b.id=x.branch_id JOIN daily_routes dr ON dr.id=x.daily_route_id JOIN routes r ON r.id=dr.route_id LEFT JOIN delivery_driver_assignments dda ON dda.delivery_id=x.id LEFT JOIN drivers ad ON ad.id=dda.driver_id LEFT JOIN drivers dv ON dv.id=dr.driver_id WHERE x.service_date BETWEEN ? AND ? AND x.status<>'VOID' AND (x.service_date<'{today()}' OR {OPERATING_DELIVERY_SQL}) ORDER BY x.service_date,{route_code_order()},b.stop_order""",(start_date,end_date)).fetchall()]
+    for t in school_confirmed_rows(c,start_date,end_date):
+        rows.append({'日期':t['service_date'],'路線':t['route_code'],'實際配送司機':t['driver_name'] or '',
+            '分館代碼':t['branch_code'],'分館':t['branch_name']+'（校園）','公文送出':0,'公文收回':0,
+            '圖書送出':t['quantity'] if t['direction']=='SEND' else 0,'圖書收回':t['quantity'] if t['direction']=='RECEIVE' else 0,
+            '備註':('校園送書：' if t['direction']=='SEND' else '校園收書：')+t['school_name'],'簽收人':t['driver_name'] or '',
+            '簽收時間':t['confirmed_at'],'是否更正':'否','更正原因':'','分館簽收狀態':'校園司機已確認'})
     for r in rows: r['簽收時間']=report_time(r.get('簽收時間'))
     return rows
 
@@ -4029,6 +4058,19 @@ def official_daily_payload(c,d):
     for r in routes:
         r['stops']=[dict(x) for x in c.execute(f"""SELECT b.code branch_code,b.name branch_name,{REPORT_DOCUMENT_SQL} document_final,CASE WHEN {PENDING_DOCUMENT_SQL} THEN 1 ELSE 0 END document_corrections_pending,x.document_return_final,x.outbound_final,x.inbound_final,x.note_final,x.signer_name,x.correction_signer_name,x.branch_signed_at,x.receipt_at,x.corrected_at,x.branch_signature,x.correction_signature,x.status,x.admin_closed_at,x.admin_close_reason,CASE WHEN x.branch_signed_at IS NOT NULL AND EXISTS(SELECT 1 FROM audit_logs al WHERE al.entity_type='DELIVERY' AND al.entity_id=CAST(x.id AS TEXT) AND al.action='BRANCH_LATE_SIGN') THEN 1 ELSE 0 END late_signed FROM deliveries x JOIN branches b ON b.id=x.branch_id WHERE x.daily_route_id=? AND x.status<>'VOID' AND (x.service_date<'{today()}' OR {OPERATING_DELIVERY_SQL}) ORDER BY b.stop_order""",(r['id'],)).fetchall()]
         r['totals']={'document':sum((x['document_final'] or 0) for x in r['stops']),'document_return':sum((x['document_return_final'] or 0) for x in r['stops']),'outbound':sum((x['outbound_final'] or 0) for x in r['stops']),'inbound':sum((x['inbound_final'] or 0) for x in r['stops'])}
+    for t in school_confirmed_rows(c,d,d):
+        r=next((r for r in routes if r['code']==t['route_code']),None)
+        if r is None:
+            r={'id':None,'code':t['route_code'],'driver_name':t['driver_name'],'driver_signature':None,'driver_signed_at':None,'stops':[],
+               'totals':{'document':0,'document_return':0,'outbound':0,'inbound':0}}
+            routes.append(r)
+        field='outbound' if t['direction']=='SEND' else 'inbound'
+        r['totals'][field]+=t['quantity']
+        r['stops'].append({'branch_code':t['branch_code'],'branch_name':t['branch_name']+'（校園：'+t['school_name']+'）',
+            'document_final':0,'document_return_final':0,'outbound_final':t['quantity'] if field=='outbound' else 0,
+            'inbound_final':t['quantity'] if field=='inbound' else 0,'signer_name':t['driver_name'],'correction_signer_name':None,
+            'branch_signed_at':t['confirmed_at'],'corrected_at':None,'note_final':'校園任務・司機確認','status':'SCHOOL_CONFIRMED',
+            'branch_signature':None,'correction_signature':None})
     grand={'document':sum(r['totals']['document'] for r in routes),'document_return':sum(r['totals']['document_return'] for r in routes),'outbound':sum(r['totals']['outbound'] for r in routes),'inbound':sum(r['totals']['inbound'] for r in routes)}
     return {'report':dict(rep) if rep else None,'routes':routes,'grand':grand}
 
@@ -4695,3 +4737,6 @@ async def segment_sign(rid:int,req:Request):
     c.close();await publish({'type':'route.updated','id':rid})
     return {'ok':True,'all_signed':agg['all_signed'],'signed_count':agg['signed_count'],'driver_count':agg['driver_count']}
 
+
+# Registered after the auth, transaction and reporting helpers are defined.
+register_school_routes(app,sys.modules[__name__])

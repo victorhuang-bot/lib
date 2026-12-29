@@ -36,7 +36,7 @@
 #claimPicker .claim-routes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
 #claimPicker p{font-size:1.15rem;overflow-wrap:anywhere}
 #claimPicker button:disabled{opacity:.55}
-</style></head><body data-driver-login="__DRIVER_LOGIN_ID__" data-driver-name="__DRIVER_NAME__">
+</style><link rel="stylesheet" href="/static/school-delivery.css?v=school1"></head><body data-driver-login="__DRIVER_LOGIN_ID__" data-driver-name="__DRIVER_NAME__">
 <main class="mobile"><div class="card"><h1 id="driverTitle">司機登入</h1>
 <div id="unlock">
   <p id="driverAccount"></p>
@@ -51,7 +51,7 @@
 </div>
 <button id="driverLogout" class="btn alt hidden" type="button">登出</button>
 <div id="routeSwitcher" class="hidden" style="margin:12px 0"></div>
-<div id="list" class="hidden"></div><div id="tomorrowPrefill" class="hidden"></div><div id="routeSigns" class="hidden"></div><section id="driverHistory" class="hidden" aria-label="歷史配送紀錄"></section><section id="driverHistorySigns" class="hidden" aria-label="歷史待補簽"></section><div id="msg"></div></div></main><script src="/static/common.js"></script><script src="/static/route-identity.js"></script><script src="/static/delivery-quantities.js"></script><script src="/static/driver-workspace.js?v=claim1" defer></script><script>
+<div id="list" class="hidden"></div><div id="tomorrowPrefill" class="hidden"></div><div id="routeSigns" class="hidden"></div><section id="driverHistory" class="hidden" aria-label="歷史配送紀錄"></section><section id="driverHistorySigns" class="hidden" aria-label="歷史待補簽"></section><div id="msg"></div></div></main><script src="/static/common.js"></script><script src="/static/route-identity.js"></script><script src="/static/delivery-quantities.js"></script><script src="/static/driver-workspace.js?v=claim1" defer></script><script src="/static/school-delivery.js?v=school1"></script><script>
 function fmtDateTime(v){
   if(v===null||v===undefined||v==='') return '—';
   const s=String(v).trim();
@@ -84,7 +84,7 @@ function clearLegacyDriverSession(){
 }
 
 function showDriverLogin(message=''){
-  clearTimeout(driverExpiryTimer);
+  clearTimeout(driverExpiryTimer);driverSchoolRows=[];
   document.getElementById('claimPicker')?.remove();
   document.getElementById('driverTitle').textContent='司機登入';
   unlock.classList.remove('hidden');
@@ -271,6 +271,7 @@ async function load(){
     dapi('/api/driver/items/today'),
     dapi('/api/driver/routes/today')
   ]);
+  const school=await fetchDriverSchools();if(school!==null)driverSchoolRows=school;
   todayDeliveries=x||[];
   handoffNotices=hn||[];
   todayRoutes=rs||[];
@@ -305,8 +306,10 @@ async function syncDriverReceipts(){
   try{
     const previous=todayDeliveries;
     const rows=await dapi('/api/driver/today');
+    const school=await fetchDriverSchools();
+    const schoolChanged=school!==null&&JSON.stringify(school)!==JSON.stringify(driverSchoolRows);
     const fingerprint=items=>items.map(row=>[row.id,row.row_version,row.status]).sort((a,b)=>a[0]-b[0]).map(row=>JSON.stringify(row)).join('|');
-    if(previous===todayDeliveries&&driverCanAutoSync()&&fingerprint(rows)!==fingerprint(previous))await load();
+    if(previous===todayDeliveries&&driverCanAutoSync()&&(schoolChanged||fingerprint(rows)!==fingerprint(previous)))await load();
   }catch(_){/* keep existing data; manual update remains available */}
   finally{driverSyncInFlight=false;}
 }
@@ -395,7 +398,7 @@ async function saveTomorrowQty(id){
 function driverHistoryWorkView(){return document.body.dataset.driverView==='history-work'}
 function driverRowInView(row){return Boolean(row.historical)===driverHistoryWorkView()}
 function driverRouteCodes(){
-  return [...new Set([...todayRoutes.filter(driverRowInView).map(r=>String(r.code)),...todayDeliveries.filter(driverRowInView).map(d=>String(d.route_code))])]
+  return [...new Set([...todayRoutes.filter(driverRowInView).map(r=>String(r.code)),...todayDeliveries.filter(driverRowInView).map(d=>String(d.route_code)),...(driverHistoryWorkView()?[]:driverSchoolRows.map(t=>String(t.route_code)))])]
     .sort((a,b)=>a.localeCompare(b,undefined,{numeric:true}));
 }
 function renderRouteSwitcher(routes){
@@ -472,7 +475,7 @@ function renderSelectedRoute(){
       ${active.length?renderStops(active):'<p class="muted">目前沒有待處理的站點。</p>'}
       ${completed.length?`<h3>已完成／待重新確認</h3>${completed.map(renderCompleted).join('')}`:''}</section>`;
   }).join('');
-  bindQuantityZeros(list);
+  bindQuantityZeros(list);renderDriverSchools();
 }
 const DRIVER_ITEM_LABELS={
   DOCUMENT_BAG:'公文袋',ATTACHMENT_BAG:'附件袋',PRIZE:'獎品',CONSUMABLE:'耗材',

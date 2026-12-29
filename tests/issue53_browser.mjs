@@ -57,7 +57,7 @@ try {
     const driverConfirmations = [];
     const officeSubmissions = [];
     const driverEdits = [];
-    let driverEditing=false, versionConflictOnce=false, loseSignResponseOnce=false;
+    let driverEditing=false, versionConflictOnce=false, loseSignResponseOnce=false, failSaveOnce=false;
     await page.addInitScript(() => sessionStorage.setItem('driver_session_token', 'fixture'));
     const driverStop = {...delivery, route_code: '1', status: 'WAITING_DRIVER_RECONFIRM',
       document_return_final: 0, document_correction: {id: 41, reason: '匿名盤點更正', signer: '測試簽收人',
@@ -123,9 +123,10 @@ try {
       const responses = {
         verify: {session: 'fixture'}, today: delivery, history: {records: [delivery], total: 1},
         tasks: {historical: [], selected: delivery}, signers: [{id: 1, name: '測試簽收人', active: 1}],
-        'select-task': {ok: true}
+        'select-task': {ok: true}, 'school-tasks': {tasks:[],routes:[],default_route_id:1,locked:false}
       };
       if (endpoint === 'sign' || endpoint === 'correct-document') {
+        if(failSaveOnce){failSaveOnce=false;return route.fulfill({status:503,json:{detail:'測試暫時無法儲存'}})}
         submissions.push(route.request().postDataJSON());
         const submitted=submissions.at(-1);
         if(endpoint==='sign'&&versionConflictOnce){
@@ -245,7 +246,13 @@ try {
       assert.equal(await button.isDisabled(),false);
     }
     await sign();
-    await page.locator('#branchSignBtn').click();
+    const savedInk=await page.locator('#sig').evaluate(el=>el.toDataURL());
+    failSaveOnce=true;
+    await page.locator('#branchSignDockButton').click();
+    await page.waitForFunction(()=>document.getElementById('branchSignDockStatus').textContent.includes('測試暫時無法儲存'));
+    assert.equal(await page.locator('#sig').evaluate(el=>el.toDataURL()),savedInk);
+    assert.equal(submissions.length,0);
+    await page.locator('#branchSignDockButton').click();
     await page.locator('#branchSignDock').waitFor({state:'hidden'});
     assert.equal(await page.locator('#branchHistory').evaluate(el=>el.open),false);
     await page.locator('#branchHistory > summary').click();
@@ -272,7 +279,7 @@ try {
     assert.equal(await page.locator('#reason').inputValue(),'實際清點數量與原紀錄不符；其他：匿名盤點更正');
     await screenshot('correction');
     await sign();
-    await page.locator('#branchCorrectBtn').click();
+    await page.locator('#branchSignDockButton').click();
     await page.locator('#branchCorrectBtn').waitFor({state: 'detached'});
     for (const [key, value] of Object.entries(quantities)) {
       assert.equal(submissions[1][key], value + 1);
@@ -340,7 +347,7 @@ try {
     }
     await screenshot('today-review');
     await sign();
-    await page.locator('#branchSignBtn').click();
+    await page.locator('#branchSignDockButton').click();
     await page.getByText('分館簽名已送出',{exact:true}).waitFor();
     assert.deepEqual(submissions[2].quantity_review,todayQuantities);
     for(const [key,value] of Object.entries(todayQuantities))assert.equal(submissions[2][key],value);
@@ -364,7 +371,7 @@ try {
     await page.locator('#note').fill('資料更新後仍須保留');
     await sign();
     versionConflictOnce=true;
-    await page.locator('#branchSignBtn').click();
+    await page.locator('#branchSignDockButton').click();
     await page.getByText('配送資料已更新，已保留您輸入的內容。請核對最新數量後重新簽名。',{exact:true}).waitFor();
     for(const [id,value] of Object.entries({doc:0,docReturn:4,out:17,inn:9}))assert.equal(await page.locator('#'+id).inputValue(),String(value));
     assert.equal(await page.locator('#note').inputValue(),'資料更新後仍須保留');
@@ -372,7 +379,7 @@ try {
     assert.equal(await page.locator('#sig').isVisible(),false);
     await sign();
     loseSignResponseOnce=true;
-    await page.locator('#branchSignBtn').click();
+    await page.locator('#branchSignDockButton').click();
     await page.getByText('簽收成功，已重新讀取並核對四項數量及簽名。',{exact:true}).waitFor();
     assert.equal(submissions.length,5);
     assert.equal(submissions[3].row_version,20);
@@ -389,7 +396,7 @@ try {
     }
     await page.getByLabel('數量無誤，重新簽名',{exact:true}).check();
     await sign();
-    await page.locator('#branchCorrectBtn').click();
+    await page.locator('#branchSignDockButton').click();
     await page.locator('#branchCorrectBtn').waitFor({state:'detached'});
     assert.equal(submissions.length,6);
     assert.deepEqual(submissions[5].quantity_review,independentCounts);
