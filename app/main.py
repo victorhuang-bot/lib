@@ -836,6 +836,42 @@ def lock_schedule_writes(c):
         c.execute('BEGIN IMMEDIATE')
 
 
+def activate_today_prefills(c, commit=True):
+    """Promote saved outbound prefills on the service date, not the night before.
+    Never copy quantities, infer zero for blanks, or reopen signed/closed work.
+    """
+    day=today()
+    sql="""SELECT x.id,x.status,x.outbound_final FROM deliveries x
+        JOIN branches b ON b.id=x.branch_id AND b.active=1
+        JOIN daily_routes dr ON dr.id=x.daily_route_id AND dr.status='ACTIVE'
+        LEFT JOIN delivery_driver_assignments a ON a.delivery_id=x.id
+        WHERE x.service_date=? AND x.status IN ('WAITING_SECRETARY','WAITING_DRIVER')
+        AND x.outbound_final IS NOT NULL AND x.outbound_final>=0
+        AND x.branch_signed_at IS NULL AND x.branch_signature IS NULL
+        AND x.driver_confirmed_at IS NULL AND x.receipt_at IS NULL
+        AND x.correction_signature IS NULL
+        AND dr.driver_signature IS NULL AND dr.driver_signed_at IS NULL
+        AND dr.secretary_signature IS NULL AND dr.secretary_signed_at IS NULL
+        AND NOT EXISTS(SELECT 1 FROM route_segment_signatures ss WHERE ss.daily_route_id=dr.id AND ss.driver_id=COALESCE(a.driver_id,dr.driver_id))
+        AND NOT EXISTS(SELECT 1 FROM global_closures gc WHERE gc.service_date=x.service_date)
+        AND NOT EXISTS(SELECT 1 FROM delivery_exceptions ex WHERE ex.service_date=x.service_date AND ex.branch_id=x.branch_id AND ex.exception_type<>'ADD')
+        AND EXISTS(SELECT 1 FROM audit_logs al WHERE al.entity_type='DELIVERY'
+          AND al.entity_id=CAST(x.id AS TEXT) AND al.action='PREFILL_TOMORROW_OUTBOUND')"""
+    if not c.execute(sql,(day,)).fetchone():
+        return 0
+    lock_schedule_writes(c)
+    if is_report_locked(c,day):
+        if commit: c.commit()
+        return 0
+    rows=c.execute(sql,(day,)).fetchall()
+    for row in rows:
+        c.execute("UPDATE deliveries SET status='WAITING_BRANCH',row_version=row_version+1 WHERE id=?",(row['id'],))
+        audit(c,'SYSTEM',None,'SYSTEM','DRIVER_PREFILL_READY','DELIVERY',row['id'],
+              before={'status':row['status']},after={'status':'WAITING_BRANCH','service_date':day,'qty':row['outbound_final']})
+    if commit: c.commit()
+    return len(rows)
+
+
 def rebuild_service_date(c, service_date, commit=True):
     lock_schedule_writes(c)
     # Idempotent / concurrency-safe day builder for PostgreSQL.
@@ -905,8 +941,10 @@ def rebuild_service_date(c, service_date, commit=True):
                 except Exception:
                     pass
 
-        # Existing deliveries are immutable to the day builder, including days
-        # whose schedule changed. Explicit schedule operations own cancellation.
+        # Existing deliveries are not recreated on schedule changes.
+        # Explicit schedule operations own cancellation.
+    if service_date==today():
+        activate_today_prefills(c,commit=False)
     if commit: c.commit()
 
 def next_service_date():
@@ -1237,7 +1275,7 @@ def dashboard(req:Request):
     c.close(); return {'date':today(),'total':total,'completed':completed,'waiting_branch':counts.get('WAITING_BRANCH',0),'late_pending':counts.get('LATE_BRANCH_PENDING',0),'waiting_driver':counts.get('WAITING_DRIVER',0),'waiting_driver_confirm':counts.get('WAITING_DRIVER_CONFIRM',0)+counts.get('WAITING_DRIVER_RECONFIRM',0),'waiting_correction':counts.get('WAITING_BRANCH_CORRECTION',0),'routes':[dict(x) for x in routes]}
 @app.get('/api/dashboard/deliveries')
 def dashboard_deliveries(req:Request, status:str|None=None, route:str|None=None, search:str|None=None):
-    require_user(req,['ADMIN','SECRETARY','SECRETARIAT']); c=db(); q=f'''SELECT x.*,CASE WHEN {PENDING_DOCUMENT_SQL} THEN 1 ELSE 0 END document_corrections_pending,b.code branch_code,b.name branch_name,r.code route_code,d.name driver_name,sd.name support_driver FROM deliveries x JOIN branches b ON b.id=x.branch_id JOIN daily_routes dr ON dr.id=x.daily_route_id JOIN routes r ON r.id=dr.route_id LEFT JOIN drivers d ON d.id=dr.driver_id LEFT JOIN delivery_driver_assignments da ON da.delivery_id=x.id LEFT JOIN drivers sd ON sd.id=da.driver_id AND da.driver_id<>dr.driver_id WHERE x.service_date=? AND {OPERATING_DELIVERY_SQL}'''; args=[today()]
+    require_user(req,['ADMIN','SECRETARY','SECRETARIAT']); c=db(); activate_today_prefills(c); q=f'''SELECT x.*,CASE WHEN {PENDING_DOCUMENT_SQL} THEN 1 ELSE 0 END document_corrections_pending,b.code branch_code,b.name branch_name,r.code route_code,d.name driver_name,sd.name support_driver FROM deliveries x JOIN branches b ON b.id=x.branch_id JOIN daily_routes dr ON dr.id=x.daily_route_id JOIN routes r ON r.id=dr.route_id LEFT JOIN drivers d ON d.id=dr.driver_id LEFT JOIN delivery_driver_assignments da ON da.delivery_id=x.id LEFT JOIN drivers sd ON sd.id=da.driver_id AND da.driver_id<>dr.driver_id WHERE x.service_date=? AND {OPERATING_DELIVERY_SQL}'''; args=[today()]
     if status:q+=' AND x.status=?';args.append(status)
     if route:q+=' AND r.code=?';args.append(route)
     if search:q+=' AND b.name LIKE ?';args.append('%'+search+'%')
@@ -1939,7 +1977,7 @@ def validate_office_document_review(c, entity_type, entity_id, payload):
 
 @app.get('/api/driver/today')
 def driver_today(req:Request):
-    s=driver_auth(req); c=db(); rows=[dict(x) for x in c.execute(f'''SELECT x.*,b.name branch_name,b.code branch_code,r.code route_code, CASE WHEN dda.driver_id<>dr.driver_id THEN 1 ELSE 0 END is_support FROM deliveries x JOIN branches b ON b.id=x.branch_id JOIN daily_routes dr ON dr.id=x.daily_route_id JOIN routes r ON r.id=dr.route_id LEFT JOIN delivery_driver_assignments dda ON dda.delivery_id=x.id WHERE ((x.service_date=? AND {OPERATING_DELIVERY_SQL}) OR ({PENDING_DOCUMENT_SQL}) OR (x.status='STOP_COMPLETED' AND x.service_date>=? AND x.service_date<=? AND (x.corrected_at IS NOT NULL OR EXISTS(SELECT 1 FROM audit_logs al WHERE al.entity_type='DELIVERY' AND al.entity_id=CAST(x.id AS TEXT) AND al.action='DRIVER_DOCUMENT_CONFIRMED'))) OR (x.status='WAITING_DRIVER_CONFIRM' AND ({OFFICE_DRIVER_INFO_SQL} OR ({BRANCH_RECEIPT_SQL} AND x.service_date>=? AND x.service_date<=?)))) AND COALESCE(dda.driver_id,dr.driver_id)=? AND x.status<>'VOID' ORDER BY r.code,b.stop_order''',(today(),branch_history_earliest(),today(),branch_history_earliest(),today(),s['driver_id'])).fetchall()]
+    s=driver_auth(req); c=db(); activate_today_prefills(c); rows=[dict(x) for x in c.execute(f'''SELECT x.*,b.name branch_name,b.code branch_code,r.code route_code, CASE WHEN dda.driver_id<>dr.driver_id THEN 1 ELSE 0 END is_support FROM deliveries x JOIN branches b ON b.id=x.branch_id JOIN daily_routes dr ON dr.id=x.daily_route_id JOIN routes r ON r.id=dr.route_id LEFT JOIN delivery_driver_assignments dda ON dda.delivery_id=x.id WHERE ((x.service_date=? AND {OPERATING_DELIVERY_SQL}) OR ({PENDING_DOCUMENT_SQL}) OR (x.status='STOP_COMPLETED' AND x.service_date>=? AND x.service_date<=? AND (x.corrected_at IS NOT NULL OR EXISTS(SELECT 1 FROM audit_logs al WHERE al.entity_type='DELIVERY' AND al.entity_id=CAST(x.id AS TEXT) AND al.action='DRIVER_DOCUMENT_CONFIRMED'))) OR (x.status='WAITING_DRIVER_CONFIRM' AND ({OFFICE_DRIVER_INFO_SQL} OR ({BRANCH_RECEIPT_SQL} AND x.service_date>=? AND x.service_date<=?)))) AND COALESCE(dda.driver_id,dr.driver_id)=? AND x.status<>'VOID' ORDER BY r.code,b.stop_order''',(today(),branch_history_earliest(),today(),branch_history_earliest(),today(),s['driver_id'])).fetchall()]
     rows=[row for row in rows if not (row['service_date']<today() and row['status']=='STOP_COMPLETED' and c.execute('SELECT 1 FROM driver_history_archives WHERE daily_route_id=? AND driver_id=? AND active=1',(row['daily_route_id'],s['driver_id'])).fetchone())]
     for row in rows:
         row['historical']=row['service_date']<today()
@@ -2203,7 +2241,7 @@ def route_driver_signatures(c,rid):
 
 @app.get('/api/driver/routes/today')
 def driver_routes_today(req:Request):
-    s=driver_auth(req);c=db()
+    s=driver_auth(req);c=db();activate_today_prefills(c)
     rows=[dict(x) for x in c.execute(f"""SELECT dr.id,dr.service_date,r.code,r.name,dr.driver_id,dr.status,dr.driver_signed_at,dr.driver_signature,dr.secretary_signature,dr.secretary_signed_at,
       (SELECT COUNT(*) FROM deliveries x LEFT JOIN delivery_driver_assignments a ON a.delivery_id=x.id WHERE x.daily_route_id=dr.id AND x.status<>'VOID' AND {OPERATING_DELIVERY_SQL} AND COALESCE(a.driver_id,dr.driver_id)=?) total,
       (SELECT COUNT(*) FROM deliveries x LEFT JOIN delivery_driver_assignments a ON a.delivery_id=x.id WHERE x.daily_route_id=dr.id AND {DRIVER_DONE_SQL} AND COALESCE(a.driver_id,dr.driver_id)=?) completed
@@ -2594,6 +2632,7 @@ def branch_ensure_today(c, branch_id):
     def lookup():
         return c.execute('SELECT * FROM deliveries WHERE branch_id=? AND service_date=?',
                          (branch_id,day)).fetchone()
+    activate_today_prefills(c)
     row=lookup()
     if row is None and branch_expected_on(c,branch,day):
         rebuild_service_date(c,day)
@@ -2804,6 +2843,7 @@ def branch_today(req:Request):
     s=branch_auth(req); c=db()
     try:
         _signer_branch(c,s)
+        activate_today_prefills(c)
         if s['delivery_id'] is None:
             current=branch_ensure_today(c,s['branch_id'])
             if current:
@@ -3960,7 +4000,9 @@ def history_routes(req:Request, service_date:str, route:str|None=None):
 
 @app.get('/api/deliveries/all')
 def all_deliveries(req:Request, service_date:str|None=None):
-    require_user(req,['ADMIN','SECRETARY']); d=service_date or today(); c=db(); rows=[dict(x) for x in c.execute(f'''SELECT x.*,CASE WHEN {PENDING_DOCUMENT_SQL} THEN 1 ELSE 0 END document_corrections_pending,b.code branch_code,b.name branch_name,r.code route_code,d.name driver_name,CASE WHEN co.id IS NULL THEN 0 ELSE 1 END has_correction,co.driver_note correction_driver_note,co.status correction_status FROM deliveries x JOIN branches b ON b.id=x.branch_id JOIN daily_routes dr ON dr.id=x.daily_route_id JOIN routes r ON r.id=dr.route_id JOIN drivers d ON d.id=dr.driver_id LEFT JOIN corrections co ON co.delivery_id=x.id WHERE x.service_date=? AND (x.service_date<'{today()}' OR {OPERATING_DELIVERY_SQL}) ORDER BY r.code,b.stop_order''',(d,)).fetchall()]; c.close(); return rows
+    require_user(req,['ADMIN','SECRETARY']); d=service_date or today(); c=db();
+    if d==today(): activate_today_prefills(c)
+    rows=[dict(x) for x in c.execute(f'''SELECT x.*,CASE WHEN {PENDING_DOCUMENT_SQL} THEN 1 ELSE 0 END document_corrections_pending,b.code branch_code,b.name branch_name,r.code route_code,d.name driver_name,CASE WHEN co.id IS NULL THEN 0 ELSE 1 END has_correction,co.driver_note correction_driver_note,co.status correction_status FROM deliveries x JOIN branches b ON b.id=x.branch_id JOIN daily_routes dr ON dr.id=x.daily_route_id JOIN routes r ON r.id=dr.route_id JOIN drivers d ON d.id=dr.driver_id LEFT JOIN corrections co ON co.delivery_id=x.id WHERE x.service_date=? AND (x.service_date<'{today()}' OR {OPERATING_DELIVERY_SQL}) ORDER BY r.code,b.stop_order''',(d,)).fetchall()]; c.close(); return rows
 @app.get('/api/corrections')
 def correction_list(req:Request):
     require_user(req,['ADMIN','SECRETARY']); c=db(); rows=[dict(x) for x in c.execute('''SELECT co.*,b.name branch_name,r.code route_code,d.name driver_name,x.document_final,x.document_return_final,x.outbound_final,x.inbound_final,x.note_final,x.correction_reason,x.correction_signer_name,x.corrected_at FROM corrections co JOIN deliveries x ON x.id=co.delivery_id JOIN branches b ON b.id=x.branch_id JOIN daily_routes dr ON dr.id=x.daily_route_id JOIN routes r ON r.id=dr.route_id JOIN drivers d ON d.id=co.requested_by_driver_id ORDER BY co.id DESC''').fetchall()]; c.close(); return rows
