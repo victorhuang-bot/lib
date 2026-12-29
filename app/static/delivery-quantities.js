@@ -58,14 +58,14 @@ function quantityGroupsMarkup(renderField, renderFooter=()=>'', branchView=false
     </section>`).join('')}</div>`;
 }
 
-function quantityFieldMarkup(key, id, value, current, source, readOnly=false) {
+function quantityFieldMarkup(key, id, value, current, source, readOnly=false, showPrompt=true) {
   const {label,help,kind}=deliveryQuantityFields[key];
   const {prompt,zero}=deliveryQuantityItems[kind];
   return quantityCardMarkup(key,`<div class="quantity-row">
     <div class="quantity-description">
       <label for="${id}">${label}</label>
       <small>${help}</small>
-      <small id="${id}-help" class="quantity-item-prompt">${prompt}。</small>
+      ${showPrompt?`<small id="${id}-help" class="quantity-item-prompt">${prompt}。</small>`:''}
       <small id="${id}-source">${source?('來源：'+source+'，請核對。'):''}
         ${current!=null?`目前紀錄：${quantityDisplay(key,current)}。`:''}
       </small>
@@ -73,7 +73,7 @@ function quantityFieldMarkup(key, id, value, current, source, readOnly=false) {
     </div>
     <div class="quantity-control">
       <input id="${id}" name="${key}" type="number" min="0" max="2147483647" step="1" inputmode="numeric"
-        aria-describedby="${id}-help ${id}-source ${id}-warning" value="${value??''}"
+        aria-describedby="${showPrompt?id+'-help ':''}${id}-source ${id}-warning" value="${value??''}"
         placeholder="未填" ${readOnly?'readonly':''}>
       ${readOnly?'':`<button type="button" class="btn alt quantity-zero" data-zero-for="${id}" aria-label="${label}，${zero}">${zero}</button>`}
     </div>
