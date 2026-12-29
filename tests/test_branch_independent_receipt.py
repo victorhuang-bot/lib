@@ -51,6 +51,7 @@ class IndependentReceiptCases:
             self.ok(self.client.patch(prefill,headers=headers,json={'qty':3}))
             rows=self.ok(self.client.get('/api/driver/tomorrow-prefill',headers=headers))['rows']
             self.assertEqual(next(row for row in rows if row['id']==did)['outbound_final'],3)
+            self.assertEqual(self.row(did)['status'],'WAITING_DRIVER')
         with patch.object(main,'today',return_value=delivery_day):
             with self.connection() as c:
                 main.rebuild_service_date(c,delivery_day)
@@ -58,11 +59,32 @@ class IndependentReceiptCases:
             rows=self.ok(self.client.get('/api/driver/today',headers=headers))
             row=next(row for row in rows if row['id']==did)
             self.assertEqual(row['outbound_final'],3)
+            self.assertEqual(row['status'],'WAITING_BRANCH')
+            with self.connection() as c:
+                main.activate_today_prefills(c)
+                self.assertEqual(c.execute("SELECT COUNT(*) n FROM audit_logs WHERE entity_type='DELIVERY' AND entity_id=? AND action='DRIVER_PREFILL_READY'",(str(did),)).fetchone()['n'],1)
             endpoint=f'/api/driver/deliveries/{did}/outbound'
-            self.ok(self.client.patch(endpoint,headers=headers,json={'qty':3,'row_version':row['row_version']}))
+            self.ok(self.client.patch(endpoint,headers=headers,json={'qty':5,'row_version':row['row_version']}))
             stale=self.client.patch(endpoint,headers=headers,json={'qty':4,'row_version':row['row_version']})
             self.assertEqual(stale.status_code,409)
-            self.assertEqual(self.row(did)['outbound_final'],3)
+            self.assertEqual(self.row(did)['outbound_final'],5)
+
+    def test_zero_prefill_is_ready_on_branch_open_without_driver_confirmation(self):
+        evening='2026-12-15'
+        delivery_day='2026-12-16'
+        did,_,signer=self.prepare_stop(delivery_day)
+        with self.connection() as c:
+            c.execute("UPDATE deliveries SET outbound_original=NULL,outbound_final=NULL,status='WAITING_DRIVER' WHERE id=?",(did,))
+        with patch.object(main,'today',return_value=evening):
+            self.ok(self.client.patch(f'/api/driver/deliveries/{did}/tomorrow-prefill',
+                headers=self.auth('driver-1'),json={'qty':0}))
+            self.assertEqual(self.row(did)['status'],'WAITING_DRIVER')
+        with patch.object(main,'today',return_value=delivery_day):
+            saved=self.ok(self.client.get('/api/branch-session/today',headers=self.headers))
+            self.assertEqual(saved['outbound_final'],0)
+            self.assertEqual(saved['status'],'WAITING_BRANCH')
+            self.assertTrue(saved['can_sign'])
+            self.assertIsNone(self.row(did)['driver_confirmed_at'])
 
     def test_early_receipt_requires_actual_counts_and_driver_confirmation(self):
         did,rid,signer=self.prepare_stop()
