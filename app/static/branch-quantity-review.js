@@ -112,8 +112,10 @@ function confirmBranchQuantityReview(){
   signing.hidden=false;
   updateBranchSigningReady();
   syncBranchSignDock();
-  signing.scrollIntoView({block:'start'});
-  document.getElementById('signer')?.focus({preventScroll:true});
+  if(!focusBranchSigningReason()){
+    signing.scrollIntoView({block:'start'});
+    document.getElementById('signer')?.focus({preventScroll:true});
+  }
   return true;
 }
 
