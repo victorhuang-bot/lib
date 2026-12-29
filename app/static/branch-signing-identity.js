@@ -3,7 +3,7 @@
 let branchSigningChoiceEpoch = 0;
 function branchSigningIdentityMarkup() {
   return `<section class="signing-identity" aria-label="選擇本站簽收人員">
-    <p>請選擇本站人員、核對四項配送數量，再完成手寫簽名。</p>
+    <p class="branch-signer-reminder"><strong>請先選擇簽收人員，再手寫簽名。</strong></p>
     <label for="signer">簽收人員</label>
     <select id="signer" required disabled><option value="">請選擇簽收人員</option></select>
     <p id="signerChoiceStatus" role="status" aria-live="polite">載入人員名單…</p>
@@ -41,18 +41,51 @@ function branchSignatureInkState(canvas) {
 function branchSignatureHasInk(canvas) {
   return branchSignatureInkState(canvas)==='valid';
 }
+// A required correction reason must never be a hidden blocker.
+function branchSigningReasonIssue(){
+  const correction=document.getElementById('reason');
+  const documentReason=document.getElementById('documentReason');
+  const required=correction||(!document.getElementById('documentReasonLabel')?.hidden?documentReason:null);
+  if(!required||required.value.trim())return null;
+  const other=document.getElementById(required.id+'-choice-other');
+  return {id:required.id,message:other?.checked?'請填寫「其他」更正原因。':'請先勾選更正原因；原數量無誤可選「數量無誤，重新簽名」。'};
+}
+function focusBranchSigningReason(){
+  const issue=branchSigningReasonIssue();
+  if(!issue)return false;
+  const picker=document.getElementById(issue.id+'-picker');
+  const detail=document.getElementById(issue.id+'-other');
+  picker?.scrollIntoView({block:'center'});
+  const target=detail&&!detail.hidden?detail:picker?.querySelector('input[type=checkbox]');
+  target?.focus({preventScroll:true});
+  return true;
+}
 function updateBranchSigningReady() {
   const person = confirmedBranchQuantities && selectedBranchSigningPerson();
   const canvas = document.querySelector('#sig');
-  if(canvas)canvas.style.pointerEvents=person?'auto':'none';
+  const reasonIssue=branchSigningReasonIssue();
   const button = document.getElementById('branchSignBtn') || document.getElementById('branchCorrectBtn');
-  const reason = document.getElementById('reason');
   const ink=branchSignatureInkState(canvas);
-  if(button)button.disabled=!person || ink!=='valid' || Boolean(reason&&!reason.value.trim());
+  const pending=typeof branchSending!=='undefined'&&branchSending;
+  const canDraw=Boolean(person&&!reasonIssue&&!pending);
+  if(canvas){
+    canvas.style.pointerEvents=canDraw?'auto':'none';
+    canvas.style.opacity=canDraw?'1':'0.5';
+    canvas.setAttribute('aria-disabled',String(!canDraw));
+  }
+  if(button)button.disabled=!canDraw||ink!=='valid';
   const notice=document.getElementById('branchSignatureNotice');
-  const message=ink==='short'?'簽名筆跡過少，請清除後重新完成手寫簽名。':ink==='valid'?'簽名筆跡已符合基本檢查。':'請完成手寫簽名。';
+  const message=!confirmedBranchQuantities?'請先確認四項數量。':reasonIssue?reasonIssue.message:!person?'請先選擇簽收人員，再手寫簽名。':ink==='short'?'簽名筆跡過少，請清除後重新完成手寫簽名。':ink==='valid'?'簽名筆跡已符合基本檢查，可以送出。':'已選擇簽收人員，請在下方簽名框完成手寫簽名。';
   if(notice&&notice.textContent!==message)notice.textContent=message;
-  if(notice)notice.classList.toggle('notice',ink==='short');
+  if(notice)notice.classList.toggle('notice',Boolean(reasonIssue||!person||ink==='short'));
+  const submitNotice=document.getElementById('branchSubmitNotice');
+  if(submitNotice){
+    submitNotice.textContent=pending?'簽名送出中…':button?.disabled?'尚未完成：'+message:'已完成核對與簽名，請按下綠色送出按鈕。';
+    submitNotice.classList.toggle('notice',Boolean(button?.disabled&&!pending));
+  }
+  const jump=document.getElementById('branchReasonJump');
+  if(jump)jump.hidden=!reasonIssue;
+  if(typeof syncBranchSignDock==='function')syncBranchSignDock();
 }
 async function refreshBranchSigningChoices() {
   const select=document.getElementById('signer');
@@ -84,11 +117,20 @@ function initBranchSigningIdentity() {
   const select=document.getElementById('signer'), canvas=document.querySelector('#sig');
   const readSignature=sigPad(canvas);
   getSig=()=>branchSignatureHasInk(canvas)?readSignature():'';
-  select.addEventListener('change',updateBranchSigningReady);
+  select.addEventListener('change',()=>{
+    // A signature belongs to the selected person; switching people requires fresh ink.
+    canvas.getContext('2d').clearRect(0,0,canvas.width,canvas.height);
+    updateBranchSigningReady();
+  });
   canvas.addEventListener('pointermove',()=>queueMicrotask(updateBranchSigningReady));
   canvas.addEventListener('pointerup',()=>queueMicrotask(updateBranchSigningReady));
-  canvas.addEventListener('pointercancel',()=>queueMicrotask(updateBranchSigningReady));
+  canvas.addEventListener('pointerdown',event=>{
+    try{canvas.setPointerCapture(event.pointerId)}catch{}
+  });
+  canvas.addEventListener('pointercancel',()=>{canvas.onpointerup?.();queueMicrotask(updateBranchSigningReady)});
+  canvas.addEventListener('lostpointercapture',()=>{canvas.onpointerup?.();queueMicrotask(updateBranchSigningReady)});
   document.getElementById('reason')?.addEventListener('input',updateBranchSigningReady);
+  document.getElementById('documentReason')?.addEventListener('input',updateBranchSigningReady);
   updateBranchSigningReady();
   return refreshBranchSigningChoices();
 }
