@@ -150,6 +150,13 @@ try {
     await page.locator('#verify button').click();
     await page.getByText('不必等待司機開啟系統。',{exact:false}).waitFor();
     await page.locator('#actualReceived').waitFor();
+    await page.locator('#branchSignDockButton').waitFor();
+    await page.locator('#branchHistory > summary').waitFor();
+    assert.equal(await page.locator('#branchHistory').evaluate(el=>el.open),false);
+    assert.equal(await page.locator('#branchSigners').evaluate(el=>el.open),false);
+    assert.equal(await page.locator('#branchSignDock').evaluate(el=>getComputedStyle(el).position),'fixed');
+    await page.locator('#branchSignDockButton').click();
+    assert.equal(await page.locator('#sig').isVisible(),false);
     assert.equal(await page.locator('#out').getAttribute('readonly'),null);
     assert.equal(await page.locator('#branchSignBtn').isVisible(),false);
     assert.equal(await page.getByText('分館簽名已送出').count(), 0);
@@ -192,7 +199,11 @@ try {
     const size=profile==='iPhone 13'?'mobile':'desktop';
     const screenshot=state=>page.locator('#work').screenshot({path:`browser-artifacts/issue61-${size}-${state}.png`});
     await screenshot('quantities');
-    await review();
+    await page.locator('[data-quantity-check="received"]').check();
+    await page.locator('[data-quantity-check="sent"]').check();
+    await page.locator('#branchSignDockButton').click();
+    await page.locator('#quantityReview').waitFor();
+    assert.equal(await page.locator('#sig').isVisible(),false);
     await assertItemCards(page.locator('#quantityReview'),[],true);
     assert.equal(await page.locator('[data-review="document_return"]').textContent(),'0');
     assert.equal(await page.locator('[data-review="inbound"]').textContent(),'44 箱');
@@ -233,6 +244,9 @@ try {
     }
     await sign();
     await page.locator('#branchSignBtn').click();
+    await page.locator('#branchSignDock').waitFor({state:'hidden'});
+    assert.equal(await page.locator('#branchHistory').evaluate(el=>el.open),false);
+    await page.locator('#branchHistory > summary').click();
     const edit = page.locator('.history-desktop:visible button, .history-mobile:visible button')
       .filter({hasText: '更正公文／圖書箱數'});
     await edit.click();
