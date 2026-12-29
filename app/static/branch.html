@@ -368,7 +368,7 @@ function goToBranchSigning(){
   target.focus({preventScroll:true});
 }
 for(const type of ['input','change','click'])work.addEventListener(type,syncBranchSignDock);
-function clearSig(){let c=document.querySelector('#sig');c.getContext('2d').clearRect(0,0,c.width,c.height);updateBranchSigningReady()}
+function clearSig(){let c=document.querySelector('#sig');c.getContext('2d').clearRect(0,0,c.width,c.height);updateBranchSigningReady();if(!document.getElementById('branchSigningStep')?.hidden)c.scrollIntoView({block:'center',behavior:'auto'})}
 async function sign(){
   if(branchSending)return;
   const quantities=reviewedBranchQuantities(branchQuantityFields);
