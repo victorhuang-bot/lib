@@ -368,6 +368,22 @@ try {
     assert.equal(submissions[4].row_version,21);
     assert.deepEqual(submissions[4].quantity_review,independentCounts);
     assert.equal(submissions[4].actual_received,true);
+    // Re-sign an unchanged delivery without editing any quantity input.
+    Object.assign(delivery,{status:'STOP_COMPLETED',can_sign:false,can_correct_document:true,
+      document_final:0,document_return_final:4,outbound_final:17,inbound_final:9,row_version:22});
+    await page.evaluate(()=>load());
+    await page.locator('#work .branch-correct-action').click();
+    for(const [key,value] of Object.entries(independentCounts)){
+      assert.equal(await page.locator('#corrected-'+key).inputValue(),String(value));
+    }
+    await page.locator('#reason').fill('數量無誤，重新簽名');
+    await sign();
+    await page.locator('#branchCorrectBtn').click();
+    await page.locator('#branchCorrectBtn').waitFor({state:'detached'});
+    assert.equal(submissions.length,6);
+    assert.deepEqual(submissions[5].quantity_review,independentCounts);
+    for(const [key,value] of Object.entries(independentCounts))assert.equal(submissions[5][key],value);
+    assert.equal(submissions[5].reason,'數量無誤，重新簽名');
     assert.deepEqual(failures, []);
     console.log(profile + ' PASS');
     await page.close();
