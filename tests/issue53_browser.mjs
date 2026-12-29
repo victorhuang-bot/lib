@@ -217,7 +217,12 @@ try {
     await page.locator('#doc').fill('15');
     async function sign() {
       await review();
+      if(await page.locator('#signer').inputValue()===''){
+        assert.equal(await page.locator('#sig').getAttribute('aria-disabled'),'true');
+        assert.match(await page.locator('#branchSignatureNotice').textContent(),/先選擇簽收人員/);
+      }
       await page.locator('#signer').selectOption('1');
+      assert.equal(await page.locator('#sig').getAttribute('aria-disabled'),'false');
       const canvas = page.locator('#sig');
       await canvas.scrollIntoViewIfNeeded();
       const button=page.locator('#branchSignBtn, #branchCorrectBtn');
@@ -254,9 +259,15 @@ try {
       await page.locator('#corrected-' + key).fill(String(value + 1));
     }
     await assertItemCards(page.locator('#work .delivery-quantities'),Object.keys(itemCards));
+    // The single confirmation reveals the precise missing reason, rather than silently disabling send.
+    await review();
+    assert.equal(await page.locator('#branchCorrectBtn').isDisabled(),true);
+    assert.match(await page.locator('#branchSubmitNotice').textContent(),/先勾選更正原因/);
+    assert.equal(await page.locator('#branchSignDockButton').textContent(),'前往選擇更正原因');
     await page.getByLabel('實際清點數量與原紀錄不符',{exact:true}).check();
     await page.getByLabel('其他',{exact:true}).check();
     assert.equal(await page.locator('#reason').inputValue(),'');
+    assert.match(await page.locator('#branchSubmitNotice').textContent(),/填寫「其他」更正原因/);
     await page.locator('#reason-other').fill('匿名盤點更正');
     assert.equal(await page.locator('#reason').inputValue(),'實際清點數量與原紀錄不符；其他：匿名盤點更正');
     await screenshot('correction');
