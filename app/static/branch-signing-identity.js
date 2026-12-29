@@ -12,6 +12,8 @@ function branchSigningIdentityMarkup() {
   </section>`;
 }
 function focusNewBranchSigner() {
+  const panel=document.getElementById('branchSigners');
+  if(panel?.tagName==='DETAILS')panel.open=true;
   const input = document.getElementById('newBranchSigner');
   if (input) { input.scrollIntoView({block:'center',behavior:'auto'}); input.focus(); }
 }
