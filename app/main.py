@@ -3127,10 +3127,14 @@ async def branch_correct_document(req:Request):
         if p.get('row_version')!=x['row_version']:
             raise HTTPException(409,'配送資料已更新，請重新整理後再更正')
         before=delivery_quantities(x)
-        verify_branch_quantity_review(p, before | quantities)
-        require_complete_branch_quantities(before | quantities)
-        if not any(value!=before[key] for key,value in quantities.items()):
-            raise HTTPException(400,'請至少更正一項數量')
+        reviewed=before | quantities
+        verify_branch_quantity_review(p, reviewed)
+        require_complete_branch_quantities(reviewed)
+        # Re-signing with the original quantities is valid, even when all
+        # correction inputs are blank. Keep an explicit, complete snapshot in
+        # the unchanged proposal so the driver can review all four counts.
+        if reviewed==before:
+            quantities=reviewed
         signer,signature=_selected_signing_identity(c,sess,p)
         previous=c.execute("""SELECT after_json FROM audit_logs WHERE entity_type='DELIVERY'
             AND entity_id=? AND action='BRANCH_DOCUMENT_PROPOSED'""",(str(x['id']),)).fetchall()

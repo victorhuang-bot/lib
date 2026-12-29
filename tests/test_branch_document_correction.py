@@ -479,6 +479,39 @@ class DocumentCorrectionCases:
         self.assertEqual([json.loads(row['after_json'])['signature'] for row in audit],
                          [signature(i) for i in range(5,10)])
 
+    def test_resign_with_original_quantities_including_zero_and_blank_inputs(self):
+        did, _, person = self.prepare_stop()
+        initial = self.payload(did, person, document=5, document_return=0)
+        self.ok(self.post('/api/branch-session/sign', initial))
+        self.ok(self.confirm(did, None))
+        original = main.delivery_quantities(self.row(did))
+        self.assertEqual(original['document_return'], 0)
+        path = '/api/branch-session/correct-document'
+        for offset, entered in [(5, original), (6, {})]:
+            body = {'delivery_id': did, 'row_version': self.row(did)['row_version'],
+                    'signer_id': person, 'signature': signature(offset),
+                    'reason': '數量無誤，重新簽名', 'quantity_review': original} | entered
+            self.assertEqual(self.post(path, body | {'reason': ' '}).status_code, 400)
+            self.assertEqual(self.post(path, body | {'signature': initial['signature']}).status_code, 400)
+            self.assertEqual(self.post(path, body | {'quantity_review': original | {'outbound': 99}}).status_code, 409)
+            self.ok(self.post(path, body))
+            self.assertEqual(self.row(did)['status'], 'WAITING_DRIVER_RECONFIRM')
+            self.assertEqual(main.delivery_quantities(self.row(did)), original)
+            self.assertEqual(self.post(path, body).status_code, 409)
+            proposal = self.driver_proposal(did)
+            self.assertEqual({key: proposal[key] for key in original}, original)
+            self.ok(self.post(f'/api/driver/deliveries/{did}/confirm', {
+                'document_correction_id': proposal['id'], 'row_version': self.row(did)['row_version'],
+                'quantity_review': original}, 'driver-1'))
+            row = self.row(did)
+            self.assertEqual(row['status'], 'STOP_COMPLETED')
+            self.assertEqual(row['branch_signature'], initial['signature'])
+            self.assertEqual(row['correction_signature'], signature(offset))
+            self.assertEqual(main.delivery_quantities(row), original)
+            month=self.ok(self.client.get('/api/reports/monthly-route-summary',headers=self.admin))
+            self.assertEqual({key:month['grand_total'][key] for key in original}, original)
+            self.assertEqual(month['document_corrections_pending'],0)
+
     def test_document_parallel_replay_and_branch_scope(self):
         did, _, person = self.prepare_stop()
         self.ok(self.post('/api/branch-session/sign', self.payload(did, person, document=5)))

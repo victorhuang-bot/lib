@@ -5,14 +5,13 @@ function branchQuantityMarkup(correction=false, late=false) {
     const id=fields.find(([field])=>field===key)[1];
     const current=data[key+'_final'];
     const source=draft?.[key]!=null?'總館建議更正':data.quantity_sources?.[key]??(current!=null?'既有配送紀錄':'');
-    return quantityFieldMarkup(key,id,correction?draft?.[key]:current,current,source,!correction&&!late&&key==='outbound'&&current!=null);
-  },group=>`<label class="quantity-check"><input type="checkbox" data-quantity-check="${group.id}"> 已核對${group.title}的數量</label>`,true)}
+    return quantityFieldMarkup(key,id,correction?(draft?.[key]??current):current,current,source,!correction&&!late&&key==='outbound'&&current!=null,deliveryQuantityFields[key].kind!=='book-box');
+  },()=>'',true)}
   <p class="muted">四項數量皆須填妥才能簽名；已填的數量可沿用，沒有收送請填 0。</p>
   <p id="quantityMissingNotice" class="notice" role="status" hidden>尚有數量未填，沒有收送請填 0，填妥後才能簽名。</p>
-  <button id="showQuantityReview" class="btn" type="button" disabled>查看四項數量對照</button>
   <section id="quantityReview" class="quantity-review" hidden>
     <table>
-      <caption>簽名前核對四項數量</caption>
+      <caption>已確認的四項數量</caption>
       <thead><tr>${deliveryQuantityGroups.map(group=>
         `<th scope="col" class="quantity-review-direction quantity-${group.id}">${group.arrow} ${group.title}</th>`
       ).join('')}</tr></thead>
@@ -22,100 +21,100 @@ function branchQuantityMarkup(correction=false, late=false) {
       }).join('')}</tr>`).join('')}</tbody>
     </table>
     <p id="quantityReviewWarnings" class="quantity-warning" role="status"></p>
-    <div class="toolbar">
-      <button id="confirmQuantityReview" class="btn" type="button">確認四項數量並開放簽名</button>
-      <button id="editQuantityReview" class="btn alt" type="button">返回修改</button>
-    </div>
+
   </section>`;
 }
 
-function initBranchQuantityReview(fields, correction=false) {
-  const show=document.getElementById('showQuantityReview');
-  const review=document.getElementById('quantityReview');
-  const confirm=document.getElementById('confirmQuantityReview');
-  const signing=document.getElementById('branchSigningStep');
-  const checks=[...work.querySelectorAll('[data-quantity-check]')];
-  const current=key=>data[key+'_final']??null;
-  const inputs=fields.map(([key,id])=>[key,document.getElementById(id)]);
-  let displayed=null;
-  confirmedBranchQuantities=null;
+function activeBranchQuantityFields(){
+  const correction=Boolean(document.getElementById('corrected-document'));
+  return branchQuantityFields.map(([key,id])=>[key,correction?'corrected-'+key:id]);
+}
 
-  function updateChecks(){
-    const missing=inputs.some(([key,input])=>input.value===''&&current(key)==null);
-    show.disabled=missing||!checks.every(check=>check.checked);
+function branchQuantityProblem(fields=activeBranchQuantityFields()){
+  for(const [key,id] of fields){
+    const input=document.getElementById(id);
+    if(!input||!input.validity.valid)return {input,key,invalid:true};
+    if(input.value===''&&data[key+'_final']==null)return {input,key,invalid:false};
+  }
+  return null;
+}
+
+function updateBranchQuantityWarning(key,input){
+  const baseline=data.quantity_history?.[key];
+  const value=input.value===''?data[key+'_final']:input.valueAsNumber;
+  const warning=document.getElementById(input.id+'-warning');
+  const outside=baseline&&value!=null&&(value<baseline.min||value>baseline.max);
+  warning.textContent=outside?`以往紀錄：${baseline.min}–${baseline.max}，請核對。`:'';
+  return Boolean(outside);
+}
+
+function initBranchQuantityReview(fields){
+  const review=document.getElementById('quantityReview');
+  const signing=document.getElementById('branchSigningStep');
+  confirmedBranchQuantities=null;
+  function updateMissing(){
+    const missing=fields.some(([key,id])=>{
+      const input=document.getElementById(id);
+      return input.value===''&&!input.validity.badInput&&data[key+'_final']==null;
+    });
     document.getElementById('quantityMissingNotice').hidden=!missing;
   }
-  function closeReview(){
-    displayed=null;
-    confirmedBranchQuantities=null;
-    review.hidden=true;
-    confirm.disabled=false;
-    signing.hidden=true;
-    clearSig();
-  }
-  function updateWarning(key,input){
-    const baseline=data.quantity_history?.[key];
-    const value=input.value===''?current(key):input.valueAsNumber;
-    const warning=document.getElementById(input.id+'-warning');
-    const outside=baseline&&value!=null&&(value<baseline.min||value>baseline.max);
-    warning.textContent=outside?`超出本站歷史範圍（${baseline.min}–${baseline.max}），請再次核對。`:'';
-    return Boolean(outside);
-  }
-
   bindQuantityZeros(work);
-  for(const [key,input] of inputs){
-    const group=deliveryQuantityGroups.find(item=>item.fields.includes(key));
+  for(const [key,id] of fields){
+    const input=document.getElementById(id);
     input.addEventListener('input',()=>{
-      checks.find(check=>check.dataset.quantityCheck===group.id).checked=false;
-      updateWarning(key,input);
-      closeReview();
-      updateChecks();
+      confirmedBranchQuantities=null;
+      review.hidden=true;
+      signing.hidden=true;
+      clearSig();
+      updateBranchQuantityWarning(key,input);
+      updateMissing();
+      syncBranchSignDock();
     });
-    updateWarning(key,input);
+    updateBranchQuantityWarning(key,input);
   }
-  for(const check of checks)check.addEventListener('change',()=>{
-    if(!check.checked)closeReview();
-    updateChecks();
-  });
-  updateChecks();
-  show.addEventListener('click',()=>{
-    if(show.disabled)return;
-    const entered=readBranchQuantities(fields);
-    if(!entered)return;
-    if(fields.some(([key])=>(entered[key]??current(key))==null)){
-      alert('請核實四項收送數量，沒有請填 0');return;
+  updateMissing();
+}
+
+// The one explicit confirmation snapshots the four effective quantities.
+// Editing a number invalidates this snapshot and clears any prior signature.
+function confirmBranchQuantityReview(){
+  const fields=activeBranchQuantityFields();
+  const problem=branchQuantityProblem(fields);
+  if(problem){
+    if(problem.input){
+      problem.input.scrollIntoView({block:'center'});
+      problem.input.focus({preventScroll:true});
+      if(problem.invalid)problem.input.reportValidity();
     }
-    const warnings=[];
-    displayed={};
-    for(const [key,input] of inputs){
-      const value=entered[key]??current(key);
-      displayed[key]=value;
-      const cell=review.querySelector(`[data-review="${key}"]`);
-      cell.textContent=correction&&value!==current(key)
-        ?quantityDisplay(key,current(key))+' → '+quantityDisplay(key,value)
-        :quantityDisplay(key,value);
-      if(updateWarning(key,input))warnings.push(deliveryQuantityFields[key].label);
-    }
-    document.getElementById('quantityReviewWarnings').textContent=warnings.length
-      ?`請再次核對：${warnings.join('、')}。確認實際數量正確即可繼續。`:'';
-    review.hidden=false;
-    confirm.focus();
-  });
-  confirm.addEventListener('click',()=>{
-    if(!displayed||show.disabled)return;
-    confirmedBranchQuantities=displayed;
-    confirm.disabled=true;
-    signing.hidden=false;
-    updateBranchSigningReady();
-    document.getElementById('signer').focus();
-    signing.scrollIntoView({block:'nearest'});
-  });
-  document.getElementById('editQuantityReview').addEventListener('click',()=>{
-    closeReview();
-    checks.forEach(check=>{check.checked=false});
-    updateChecks();
-    work.querySelector('.quantity-group input[type="number"]').focus();
-  });
+    return false;
+  }
+  const entered=readBranchQuantities(fields);
+  if(!entered)return false;
+  const review=document.getElementById('quantityReview');
+  const signing=document.getElementById('branchSigningStep');
+  const correction=Boolean(document.getElementById('corrected-document'));
+  const values={},warnings=[];
+  for(const [key,id] of fields){
+    const current=data[key+'_final']??null;
+    const value=entered[key]??current;
+    if(value==null)return false;
+    values[key]=value;
+    review.querySelector(`[data-review="${key}"]`).textContent=correction&&value!==current
+      ?quantityDisplay(key,current)+' → '+quantityDisplay(key,value)
+      :quantityDisplay(key,value);
+    if(updateBranchQuantityWarning(key,document.getElementById(id)))warnings.push(deliveryQuantityFields[key].label);
+  }
+  document.getElementById('quantityReviewWarnings').textContent=warnings.length
+    ?`與以往紀錄不同：${warnings.join('、')}。`:'';
+  confirmedBranchQuantities=values;
+  review.hidden=false;
+  signing.hidden=false;
+  updateBranchSigningReady();
+  syncBranchSignDock();
+  signing.scrollIntoView({block:'start'});
+  document.getElementById('signer')?.focus({preventScroll:true});
+  return true;
 }
 
 function reviewedBranchQuantities(fields){

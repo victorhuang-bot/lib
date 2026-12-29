@@ -27,7 +27,7 @@ async function assertItemCards(root, editableKeys=[], comparison=false, compact=
     }
     if (editableKeys.includes(key)) {
       assert.equal(await card.getByRole('spinbutton').getAttribute('name'),key);
-      if(compact)assert.equal(await card.getByText(prompt,{exact:false}).count(),0);
+      if(compact||(kind==='book-box'&&await root.evaluate(el=>Boolean(el.closest('#work')&&document.getElementById('branchSignDock')))))assert.equal(await card.getByText(prompt,{exact:false}).count(),0);
       else await card.getByText(prompt,{exact:false}).waitFor();
       assert.equal((await card.locator('.quantity-zero').textContent()).trim(),zero);
     } else {
@@ -150,6 +150,13 @@ try {
     await page.locator('#verify button').click();
     await page.getByText('不必等待司機開啟系統。',{exact:false}).waitFor();
     await page.locator('#actualReceived').waitFor();
+    await page.locator('#branchSignDockButton').waitFor();
+    await page.locator('#branchHistory > summary').waitFor();
+    assert.equal(await page.locator('#branchHistory').evaluate(el=>el.open),false);
+    assert.equal(await page.locator('#branchSigners').evaluate(el=>el.open),false);
+    assert.equal(await page.locator('#branchSignDock').evaluate(el=>getComputedStyle(el).position),'fixed');
+    await page.locator('#branchSignDockButton').click();
+    assert.equal(await page.locator('#sig').isVisible(),false);
     assert.equal(await page.locator('#out').getAttribute('readonly'),null);
     assert.equal(await page.locator('#branchSignBtn').isVisible(),false);
     assert.equal(await page.getByText('分館簽名已送出').count(), 0);
@@ -171,9 +178,9 @@ try {
     await assertItemCards(page.locator('#work .delivery-quantities'),Object.keys(itemCards));
     assert.equal(await page.locator('#sig').isVisible(),false);
     assert.equal(await page.locator('#docReturn').inputValue(),'');
-    await page.locator('[data-quantity-check="received"]').check();
-    await page.locator('[data-quantity-check="sent"]').check();
-    assert.equal(await page.locator('#showQuantityReview').isDisabled(),true);
+    assert.equal(await page.locator('[data-quantity-check]').count(),0);
+    assert.equal(await page.locator('#branchSignDockButton').textContent(),'前往填寫數量');
+    await page.locator('#branchSignDockButton').click();
     assert.equal(await page.locator('#quantityMissingNotice').isVisible(),true);
     assert.equal(await page.locator('#sig').isVisible(),false);
     await page.locator('[data-zero-for="docReturn"]').click();
@@ -185,31 +192,31 @@ try {
     await page.locator('#inn').fill('44');
     await page.locator('#inn').fill('');
     async function review() {
-      await page.locator('[data-quantity-check="received"]').check();
-      await page.locator('[data-quantity-check="sent"]').check();
-      await page.locator('#showQuantityReview').click();
+      if(await page.locator('#sig').isVisible())return;
+      assert.equal(await page.locator('#branchSignDockButton').textContent(),'確認四項數量，前往簽名');
+      await page.locator('#branchSignDockButton').click();
+      await page.locator('#sig').waitFor();
     }
     const size=profile==='iPhone 13'?'mobile':'desktop';
     const screenshot=state=>page.locator('#work').screenshot({path:`browser-artifacts/issue61-${size}-${state}.png`});
     await screenshot('quantities');
     await review();
+    await page.locator('#quantityReview').waitFor();
+    assert.equal(await page.locator('#sig').isVisible(),true);
+    assert.equal(await page.locator('#confirmQuantityReview').count(),0);
+    assert.equal(await page.locator('[data-quantity-check]').count(),0);
     await assertItemCards(page.locator('#quantityReview'),[],true);
     assert.equal(await page.locator('[data-review="document_return"]').textContent(),'0');
     assert.equal(await page.locator('[data-review="inbound"]').textContent(),'44 箱');
-    await page.getByText('確認實際數量正確即可繼續。',{exact:false}).waitFor();
+    await page.getByText('與以往紀錄不同：',{exact:false}).waitFor();
     await screenshot('review');
-    await page.locator('#editQuantityReview').click();
-    assert.equal(await page.locator('#sig').isVisible(),false);
-    assert.equal(await page.locator('#showQuantityReview').isDisabled(),true);
-    await review();
-    await page.locator('#confirmQuantityReview').click();
+    // Changing any quantity invalidates the one confirmation and hides signing.
     await page.locator('#doc').fill('16');
     assert.equal(await page.locator('#sig').isVisible(),false);
-    assert.equal(await page.locator('[data-quantity-check="sent"]').isChecked(),true);
+    assert.equal(await page.locator('#quantityReview').isVisible(),false);
     await page.locator('#doc').fill('15');
     async function sign() {
       await review();
-      await page.locator('#confirmQuantityReview').click();
       await page.locator('#signer').selectOption('1');
       const canvas = page.locator('#sig');
       await canvas.scrollIntoViewIfNeeded();
@@ -225,6 +232,7 @@ try {
       await page.getByRole('button',{name:'清除簽名'}).click();
       assert.equal(await button.isDisabled(),true);
       const box = await canvas.boundingBox();
+      assert.equal(await canvas.evaluate(el=>{const r=el.getBoundingClientRect();return document.elementFromPoint(r.left+12,r.top+12)===el&&document.elementFromPoint(r.left+60,r.top+34)===el}),true,'signature must stay in view after clearing');
       await page.mouse.move(box.x + 12, box.y + 12);
       await page.mouse.down();
       await page.mouse.move(box.x + 60, box.y + 34, {steps: 5});
@@ -233,6 +241,9 @@ try {
     }
     await sign();
     await page.locator('#branchSignBtn').click();
+    await page.locator('#branchSignDock').waitFor({state:'hidden'});
+    assert.equal(await page.locator('#branchHistory').evaluate(el=>el.open),false);
+    await page.locator('#branchHistory > summary').click();
     const edit = page.locator('.history-desktop:visible button, .history-mobile:visible button')
       .filter({hasText: '更正公文／圖書箱數'});
     await edit.click();
@@ -243,7 +254,11 @@ try {
       await page.locator('#corrected-' + key).fill(String(value + 1));
     }
     await assertItemCards(page.locator('#work .delivery-quantities'),Object.keys(itemCards));
-    await page.locator('#reason').fill('匿名盤點更正');
+    await page.getByLabel('實際清點數量與原紀錄不符',{exact:true}).check();
+    await page.getByLabel('其他',{exact:true}).check();
+    assert.equal(await page.locator('#reason').inputValue(),'');
+    await page.locator('#reason-other').fill('匿名盤點更正');
+    assert.equal(await page.locator('#reason').inputValue(),'實際清點數量與原紀錄不符；其他：匿名盤點更正');
     await screenshot('correction');
     await sign();
     await page.locator('#branchCorrectBtn').click();
@@ -353,6 +368,22 @@ try {
     assert.equal(submissions[4].row_version,21);
     assert.deepEqual(submissions[4].quantity_review,independentCounts);
     assert.equal(submissions[4].actual_received,true);
+    // Re-sign an unchanged delivery without editing any quantity input.
+    Object.assign(delivery,{status:'STOP_COMPLETED',can_sign:false,can_correct_document:true,
+      document_final:0,document_return_final:4,outbound_final:17,inbound_final:9,row_version:22});
+    await page.evaluate(()=>load());
+    await page.locator('#work .branch-correct-action').click();
+    for(const [key,value] of Object.entries(independentCounts)){
+      assert.equal(await page.locator('#corrected-'+key).inputValue(),String(value));
+    }
+    await page.getByLabel('數量無誤，重新簽名',{exact:true}).check();
+    await sign();
+    await page.locator('#branchCorrectBtn').click();
+    await page.locator('#branchCorrectBtn').waitFor({state:'detached'});
+    assert.equal(submissions.length,6);
+    assert.deepEqual(submissions[5].quantity_review,independentCounts);
+    for(const [key,value] of Object.entries(independentCounts))assert.equal(submissions[5][key],value);
+    assert.equal(submissions[5].reason,'數量無誤，重新簽名');
     assert.deepEqual(failures, []);
     console.log(profile + ' PASS');
     await page.close();
