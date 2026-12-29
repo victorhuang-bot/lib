@@ -5,7 +5,7 @@ function branchQuantityMarkup(correction=false, late=false) {
     const id=fields.find(([field])=>field===key)[1];
     const current=data[key+'_final'];
     const source=draft?.[key]!=null?'總館建議更正':data.quantity_sources?.[key]??(current!=null?'既有配送紀錄':'');
-    return quantityFieldMarkup(key,id,correction?draft?.[key]:current,current,source,!correction&&!late&&key==='outbound'&&current!=null);
+    return quantityFieldMarkup(key,id,correction?(draft?.[key]??current):current,current,source,!correction&&!late&&key==='outbound'&&current!=null);
   },group=>`<label class="quantity-check"><input type="checkbox" data-quantity-check="${group.id}"> 已核對${group.title}的數量</label>`,true)}
   <p class="muted">四項數量皆須填妥才能簽名；已填的數量可沿用，沒有收送請填 0。</p>
   <p id="quantityMissingNotice" class="notice" role="status" hidden>尚有數量未填，沒有收送請填 0，填妥後才能簽名。</p>
