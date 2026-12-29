@@ -27,7 +27,7 @@ async function assertItemCards(root, editableKeys=[], comparison=false, compact=
     }
     if (editableKeys.includes(key)) {
       assert.equal(await card.getByRole('spinbutton').getAttribute('name'),key);
-      if(compact)assert.equal(await card.getByText(prompt,{exact:false}).count(),0);
+      if(compact||(kind==='book-box'&&await root.evaluate(el=>Boolean(el.closest('#work')&&document.getElementById('branchSignDock')))))assert.equal(await card.getByText(prompt,{exact:false}).count(),0);
       else await card.getByText(prompt,{exact:false}).waitFor();
       assert.equal((await card.locator('.quantity-zero').textContent()).trim(),zero);
     } else {
@@ -258,7 +258,11 @@ try {
       await page.locator('#corrected-' + key).fill(String(value + 1));
     }
     await assertItemCards(page.locator('#work .delivery-quantities'),Object.keys(itemCards));
-    await page.locator('#reason').fill('匿名盤點更正');
+    await page.getByLabel('實際清點數量與原紀錄不符',{exact:true}).check();
+    await page.getByLabel('其他',{exact:true}).check();
+    assert.equal(await page.locator('#reason').inputValue(),'');
+    await page.locator('#reason-other').fill('匿名盤點更正');
+    assert.equal(await page.locator('#reason').inputValue(),'實際清點數量與原紀錄不符；其他：匿名盤點更正');
     await screenshot('correction');
     await sign();
     await page.locator('#branchCorrectBtn').click();
@@ -376,7 +380,7 @@ try {
     for(const [key,value] of Object.entries(independentCounts)){
       assert.equal(await page.locator('#corrected-'+key).inputValue(),String(value));
     }
-    await page.locator('#reason').fill('數量無誤，重新簽名');
+    await page.getByLabel('數量無誤，重新簽名',{exact:true}).check();
     await sign();
     await page.locator('#branchCorrectBtn').click();
     await page.locator('#branchCorrectBtn').waitFor({state:'detached'});
