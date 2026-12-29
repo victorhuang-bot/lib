@@ -5,7 +5,7 @@ function branchQuantityMarkup(correction=false, late=false) {
     const id=fields.find(([field])=>field===key)[1];
     const current=data[key+'_final'];
     const source=draft?.[key]!=null?'總館建議更正':data.quantity_sources?.[key]??(current!=null?'既有配送紀錄':'');
-    return quantityFieldMarkup(key,id,correction?(draft?.[key]??current):current,current,source,!correction&&!late&&key==='outbound'&&current!=null);
+    return quantityFieldMarkup(key,id,correction?(draft?.[key]??current):current,current,source,!correction&&!late&&key==='outbound'&&current!=null,deliveryQuantityFields[key].kind!=='book-box');
   },group=>`<label class="quantity-check"><input type="checkbox" data-quantity-check="${group.id}"> 已核對${group.title}的數量</label>`,true)}
   <p class="muted">四項數量皆須填妥才能簽名；已填的數量可沿用，沒有收送請填 0。</p>
   <p id="quantityMissingNotice" class="notice" role="status" hidden>尚有數量未填，沒有收送請填 0，填妥後才能簽名。</p>
@@ -58,7 +58,7 @@ function initBranchQuantityReview(fields, correction=false) {
     const value=input.value===''?current(key):input.valueAsNumber;
     const warning=document.getElementById(input.id+'-warning');
     const outside=baseline&&value!=null&&(value<baseline.min||value>baseline.max);
-    warning.textContent=outside?`超出本站歷史範圍（${baseline.min}–${baseline.max}），請再次核對。`:'';
+    warning.textContent=outside?`以往紀錄：${baseline.min}–${baseline.max}，請核對。`:'';
     return Boolean(outside);
   }
 
