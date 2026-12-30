@@ -123,7 +123,7 @@ try {
       const responses = {
         verify: {session: 'fixture'}, today: delivery, history: {records: [delivery], total: 1},
         tasks: {historical: [], selected: delivery}, signers: [{id: 1, name: '測試簽收人', active: 1}],
-        'select-task': {ok: true}, 'school-tasks': {tasks:[],routes:[],default_route_id:1,locked:false}
+        'select-task': {ok: true}, 'school-tasks': {tasks:[],routes:[{id:1,code:'4',name:'示範路線'},{id:2,code:'3',name:'跨線支援'}],default_route_id:1,locked:false}
       };
       if (endpoint === 'sign' || endpoint === 'correct-document') {
         if(failSaveOnce){failSaveOnce=false;return route.fulfill({status:503,json:{detail:'測試暫時無法儲存'}})}
@@ -173,6 +173,7 @@ try {
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
     assert.equal(await page.locator('#sig').isVisible(),false);
     delivery.status = 'LATE_BRANCH_PENDING';
+    delivery.today='2026-12-08';
     delivery.row_version++;
     await page.evaluate(()=>load());
     await page.getByText('來源：總館預填，請核對。', {exact:false}).waitFor();
@@ -192,6 +193,16 @@ try {
     assert.equal(await page.locator('#docReturn').inputValue(),'0');
     await page.locator('#inn').fill('44');
     await page.locator('#inn').fill('');
+    await page.locator('#receiptAt').focus();
+    assert.equal(await page.locator('#inn').inputValue(),'44','saved value is restored on blur');
+    assert.match(await page.locator('#inn-origin').textContent(),/沿用原紀錄/);
+    assert.equal(await page.locator('#receiptAt').inputValue(),'','historical receipt does not auto-fill today');
+    assert.equal(await page.locator('#branchSignDockButton').textContent(),'前往填寫實際簽收時間');
+    await page.locator('#branchSignDockButton').click();
+    assert.equal(await page.locator('#sig').isVisible(),false);
+    await page.locator('#receiptAt').fill('2026-12-06T10:30');
+    assert.equal(await page.locator('#branchSignDockButton').textContent(),'前往填寫實際簽收時間');
+    await page.locator('#receiptAt').fill('2026-12-07T10:30');
     async function review() {
       if(await page.locator('#sig').isVisible())return;
       assert.equal(await page.locator('#branchSignDockButton').textContent(),'確認四項數量，前往簽名');
@@ -199,8 +210,14 @@ try {
       await page.locator('#sig').waitFor();
     }
     const size=profile==='iPhone 13'?'mobile':'desktop';
+    const guide=async (state,selector)=>{
+      await page.locator(selector).evaluate(el=>el.scrollIntoView({block:'start',behavior:'instant'}));
+      await page.screenshot({path:`browser-artifacts/PR83-${size}-${state}.png`});
+    };
     const screenshot=state=>page.locator('#work').screenshot({path:`browser-artifacts/issue61-${size}-${state}.png`});
     await screenshot('quantities');
+    await guide('01-pickup','#work');
+    await guide('02-history-time','#receiptAt');
     await review();
     await page.locator('#quantityReview').waitFor();
     assert.equal(await page.locator('#sig').isVisible(),true);
@@ -209,8 +226,9 @@ try {
     await assertItemCards(page.locator('#quantityReview'),[],true);
     assert.equal(await page.locator('[data-review="document_return"]').textContent(),'0');
     assert.equal(await page.locator('[data-review="inbound"]').textContent(),'44 箱');
-    await page.getByText('與以往紀錄不同：',{exact:false}).waitFor();
+    await page.getByText('與平常數量不同，請核對：',{exact:false}).waitFor();
     await screenshot('review');
+    await guide('03-select-signer','#branchSigningStep');
     // Changing any quantity invalidates the one confirmation and hides signing.
     await page.locator('#doc').fill('16');
     assert.equal(await page.locator('#sig').isVisible(),false);
@@ -247,18 +265,26 @@ try {
     }
     await sign();
     const savedInk=await page.locator('#sig').evaluate(el=>el.toDataURL());
+    await guide('04-submit','#sig');
     failSaveOnce=true;
     await page.locator('#branchSignDockButton').click();
     await page.waitForFunction(()=>document.getElementById('branchSignDockStatus').textContent.includes('測試暫時無法儲存'));
     assert.equal(await page.locator('#sig').evaluate(el=>el.toDataURL()),savedInk);
     assert.equal(submissions.length,0);
+    await guide('05-retry','#sig');
     await page.locator('#branchSignDockButton').click();
     await page.locator('#branchSignDock').waitFor({state:'hidden'});
+    await page.locator('.branch-receipt-success').waitFor();
+    await guide('06-success','.branch-receipt-success');
     assert.equal(await page.locator('#branchHistory').evaluate(el=>el.open),false);
     await page.locator('#branchHistory > summary').click();
     const edit = page.locator('.history-desktop:visible button, .history-mobile:visible button')
       .filter({hasText: '更正公文／圖書箱數'});
     await edit.click();
+    assert.equal(await page.locator('.branch-swap-tools').evaluate(el=>el.open),false);
+    await page.locator('.branch-swap-tools summary').click();
+    assert.equal(await page.getByRole('button',{name:'互換收到的公文／圖書箱數'}).isVisible(),true);
+    await page.locator('.branch-swap-tools summary').click();
     assert.equal(submissions[0].document_return, 0);
     assert.equal('inbound' in submissions[0], false);
     assert.deepEqual(submissions[0].quantity_review, quantities);
@@ -278,6 +304,7 @@ try {
     await page.locator('#reason-other').fill('匿名盤點更正');
     assert.equal(await page.locator('#reason').inputValue(),'實際清點數量與原紀錄不符；其他：匿名盤點更正');
     await screenshot('correction');
+    await guide('07-correction','#reason-picker');
     await sign();
     await page.locator('#branchSignDockButton').click();
     await page.locator('#branchCorrectBtn').waitFor({state: 'detached'});
@@ -353,6 +380,12 @@ try {
     for(const [key,value] of Object.entries(todayQuantities))assert.equal(submissions[2][key],value);
     assert.equal(submissions[2].row_version,12);
     await page.getByText('簽收成功，已重新讀取並核對四項數量及簽名。',{exact:true}).waitFor();
+    await page.locator('#branchSchool > summary').click();
+    await page.locator('#branchSchool input[name="school"]').fill('示範國小');
+    await page.locator('#branchSchool input[name="receive"]').fill('5');
+    await page.locator('#branchSchool input[name="send"]').fill('8');
+    await page.locator('#branchSchool select[name="rr"]').selectOption('2');
+    await guide('08-school','#branchSchool');
     // Branch signs independently, encounters a stale-version conflict once,
     // then the server saves the re-reviewed receipt but its response is lost.
     // Inputs must survive; a successful readback must not issue another POST.

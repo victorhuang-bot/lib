@@ -39,12 +39,30 @@ function branchQuantityProblem(fields=activeBranchQuantityFields()){
   return null;
 }
 
+// Keep the saved value visible even when a colleague clears the field to reuse it.
+function normalizeBranchQuantity(key,input){
+  if(input.value===''&&!input.validity.badInput&&data[key+'_final']!=null){
+    input.value=String(data[key+'_final']);
+    input.dataset.reused='1'; // Preserve the existing API omission semantics for a cleared field.
+  }
+  updateBranchQuantityOrigin(key,input);
+}
+function updateBranchQuantityOrigin(key,input){
+  const saved=data[key+'_final'];
+  const origin=document.getElementById(input.id+'-origin');
+  if(!origin)return;
+  input.placeholder=saved==null?'未填':'沿用 '+saved;
+  const value=input.value===''&&!input.validity.badInput?saved:input.valueAsNumber;
+  const same=Number.isFinite(value)&&value===saved;
+  origin.classList.toggle('branch-origin-saved',same);
+  origin.textContent=same?'✓ 沿用原紀錄':value==null?'尚未填寫':Number.isFinite(value)&&input.validity.valid?(saved==null?'已填寫，請核對':'已調整，請核對'):'請填有效數量';
+}
 function updateBranchQuantityWarning(key,input){
   const baseline=data.quantity_history?.[key];
   const value=input.value===''?data[key+'_final']:input.valueAsNumber;
   const warning=document.getElementById(input.id+'-warning');
   const outside=baseline&&value!=null&&(value<baseline.min||value>baseline.max);
-  warning.textContent=outside?`以往紀錄：${baseline.min}–${baseline.max}，請核對。`:'';
+  warning.textContent=outside?'與平常數量不同，請核對。':'';
   return Boolean(outside);
 }
 
@@ -62,7 +80,14 @@ function initBranchQuantityReview(fields){
   bindQuantityZeros(work);
   for(const [key,id] of fields){
     const input=document.getElementById(id);
+    const origin=document.createElement('small');
+    origin.id=id+'-origin';origin.className='branch-quantity-origin';origin.setAttribute('aria-live','polite');
+    input.insertAdjacentElement('afterend',origin);
+    input.setAttribute('aria-describedby',input.getAttribute('aria-describedby')+' '+origin.id);
+    input.addEventListener('blur',()=>{normalizeBranchQuantity(key,input);updateBranchQuantityWarning(key,input);updateMissing();syncBranchSignDock()});
     input.addEventListener('input',()=>{
+      delete input.dataset.reused;
+      updateBranchQuantityOrigin(key,input);
       confirmedBranchQuantities=null;
       review.hidden=true;
       signing.hidden=true;
@@ -71,6 +96,7 @@ function initBranchQuantityReview(fields){
       updateMissing();
       syncBranchSignDock();
     });
+    updateBranchQuantityOrigin(key,input);
     updateBranchQuantityWarning(key,input);
   }
   updateMissing();
@@ -89,6 +115,7 @@ function confirmBranchQuantityReview(){
     }
     return false;
   }
+  for(const [key,id] of fields)normalizeBranchQuantity(key,document.getElementById(id));
   const entered=readBranchQuantities(fields);
   if(!entered)return false;
   const review=document.getElementById('quantityReview');
@@ -106,7 +133,7 @@ function confirmBranchQuantityReview(){
     if(updateBranchQuantityWarning(key,document.getElementById(id)))warnings.push(deliveryQuantityFields[key].label);
   }
   document.getElementById('quantityReviewWarnings').textContent=warnings.length
-    ?`與以往紀錄不同：${warnings.join('、')}。`:'';
+    ?`與平常數量不同，請核對：${warnings.join('、')}。`:'';
   confirmedBranchQuantities=values;
   review.hidden=false;
   signing.hidden=false;
